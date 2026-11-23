@@ -43,6 +43,7 @@ import com.ibox.fire.ops.ui.OpsNbH5Activity
 import com.ibox.fire.proxy.ProxyPool
 import com.ibox.fire.util.JwtUtil
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -50,6 +51,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -105,6 +107,10 @@ data class OpsUiState(
     /** NapCat 登录二维码 PNG；need_qr 时展示 */
     val botQrPng: ByteArray? = null,
     val botNeedQr: Boolean = false,
+    /** 顶栏机器人状态条：hidden|green|orange|yellow|red（green 展示时收起为 hidden） */
+    val botBannerLevel: String = "hidden",
+    val botBannerText: String = "",
+    val botUiPolling: Boolean = false,
     val extractUrl: String = "",
     // ── 对齐用户版 SynthPane ──
     val synthQuery: String = "",
@@ -203,7 +209,8 @@ class OpsViewModel(app: Application) : AndroidViewModel(app) {
     private var nbSnipeFire: MultiAccountNbSnipe? = null
     private var nbPresaleFire: MultiAccountNbPresale? = null
     private var presaleJobRunning = false
-    private var nbSnipeSearchJob: kotlinx.coroutines.Job? = null
+    private var nbSnipeSearchJob: Job? = null
+    private var botUiJob: Job? = null
     private val collHttp = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -1214,6 +1221,51 @@ class OpsViewModel(app: Application) : AndroidViewModel(app) {
                 onFailure = { e -> appendSys("QQ 结果推送失败: ${e.message}") },
             )
         }
+    }
+
+    fun mapBotBanner(st: OpsCloudApi.BotStatus): Pair<String, String> {
+        val level = when {
+            st.online -> "green"
+            st.wakeStatus in listOf("pending", "running") -> "orange"
+            st.needQr || st.wakeStatus == "need_qr" -> "yellow"
+            else -> "red"
+        }
+        return level to st.summary
+    }
+
+    fun startBotUiPolling() {
+        if (botUiJob?.isActive == true) return
+        botUiJob = viewModelScope.launch {
+            _state.update { it.copy(botUiPolling = true) }
+            while (isActive) {
+                val secret = _state.value.opsSecret
+                if (secret.isNotBlank()) {
+                    val api = OpsCloudApi(opsSecret = secret)
+                    val r = withContext(Dispatchers.IO) { api.botStatus() }
+                    r.getOrNull()?.let { s ->
+                        val (lvl, text) = mapBotBanner(s)
+                        _state.update {
+                            it.copy(
+                                botBannerLevel = if (lvl == "green") "hidden" else lvl,
+                                botBannerText = text,
+                                botStatusText = s.summary,
+                                botNeedQr = s.needQr || !s.online,
+                            )
+                        }
+                        if (!s.online && (s.needQr || s.wakeStatus == "need_qr") && _state.value.botQrPng == null) {
+                            refreshBotQr(silent = true)
+                        }
+                    }
+                }
+                delay(5_000)
+            }
+        }
+    }
+
+    fun stopBotUiPolling() {
+        botUiJob?.cancel()
+        botUiJob = null
+        _state.update { it.copy(botUiPolling = false) }
     }
 
     fun refreshBotStatus() {
