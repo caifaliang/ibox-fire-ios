@@ -651,6 +651,14 @@ class OpsViewModel(app: Application) : AndroidViewModel(app) {
     fun setOpsSecret(v: String) {
         prefs.edit().putString("ops_secret", v).apply()
         _state.update { it.copy(opsSecret = v) }
+        ensureBotWatchRunning()
+    }
+
+    fun ensureBotWatchRunning() {
+        val secret = _state.value.opsSecret
+        val app = getApplication<Application>()
+        if (secret.isBlank()) OpsBotWatchService.stop(app)
+        else OpsBotWatchService.start(app, secret)
     }
     fun setExtractUrl(v: String) {
         prefs.edit().putString("extract_url", v).apply()
@@ -1234,6 +1242,7 @@ class OpsViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun startBotUiPolling() {
+        ensureBotWatchRunning()
         if (botUiJob?.isActive == true) return
         botUiJob = viewModelScope.launch {
             _state.update { it.copy(botUiPolling = true) }
