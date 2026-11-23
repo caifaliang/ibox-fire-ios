@@ -30,6 +30,7 @@ class OpsBotWatchService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            clearWatchPrefs(this)
             job?.cancel()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -50,8 +51,10 @@ class OpsBotWatchService : Service() {
         while (coroutineContext.isActive) {
             val secret = prefs.getString(KEY_SECRET, "").orEmpty()
             if (secret.isBlank()) {
-                delay(45_000)
-                continue
+                clearWatchPrefs(this)
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return
             }
             try {
                 val st = OpsCloudApi(opsSecret = secret).botStatus().getOrNull()
@@ -105,6 +108,7 @@ class OpsBotWatchService : Service() {
             )
         }
         val open = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_OPEN_TAB, "bot")
         }
         val pi = PendingIntent.getActivity(
@@ -137,6 +141,14 @@ class OpsBotWatchService : Service() {
         private const val NOTIF_ID = 4202
         private const val ALERT_ID = 4203
 
+        fun clearWatchPrefs(ctx: Context) {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_SECRET)
+                .remove(KEY_LAST_ONLINE)
+                .apply()
+        }
+
         fun start(ctx: Context, secret: String) {
             ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putString(KEY_SECRET, secret).apply()
@@ -145,8 +157,16 @@ class OpsBotWatchService : Service() {
         }
 
         fun stop(ctx: Context) {
-            val i = Intent(ctx, OpsBotWatchService::class.java).setAction(ACTION_STOP)
-            ctx.startService(i)
+            clearWatchPrefs(ctx)
+            val appCtx = ctx.applicationContext
+            // Prefer stopService; also deliver ACTION_STOP in case the service is mid-start.
+            appCtx.stopService(Intent(appCtx, OpsBotWatchService::class.java))
+            val stopIntent = Intent(appCtx, OpsBotWatchService::class.java).setAction(ACTION_STOP)
+            try {
+                appCtx.startService(stopIntent)
+            } catch (_: Exception) {
+                // Service may already be gone after stopService.
+            }
         }
     }
 }
