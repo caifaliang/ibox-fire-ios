@@ -1,0 +1,66 @@
+"""ops bot runtime: timeout + summary helpers."""
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from api import ops_accounts as oa
+
+
+def test_wake_ttl_is_120():
+    assert oa._WAKE_TTL_S == 120.0
+
+
+def test_agent_stale_is_90():
+    assert oa._AGENT_STALE_S == 90.0
+
+
+def test_bot_summary_online():
+    s = oa._bot_summary(
+        {
+            "online": True,
+            "agent_alive": True,
+            "host": "PC1",
+            "detail": "healthy",
+            "wake": {"status": "ok", "message": "done"},
+        }
+    )
+    assert "在线" in s
+    assert "PC1" in s
+
+
+def test_bot_summary_agent_dead():
+    s = oa._bot_summary(
+        {
+            "online": False,
+            "agent_alive": False,
+            "host": "",
+            "detail": "no heartbeat",
+            "wake": None,
+        }
+    )
+    assert "看门狗" in s or "agent" in s.lower()
+
+
+def test_bot_public_marks_timeout(monkeypatch, tmp_path):
+    monkeypatch.setattr(oa, "_BOT_FILE", str(tmp_path / "bot_runtime.json"))
+    monkeypatch.setattr(oa, "_redis", lambda: None)
+    now = time.time()
+    state = {
+        "online": False,
+        "detail": "x",
+        "agent_seen_at": now,
+        "host": "h",
+        "wake": {
+            "id": "w1",
+            "requested_at": now - 121,
+            "status": "running",
+            "message": "…",
+            "finished_at": None,
+        },
+    }
+    oa._bot_save(state)
+    pub = oa._bot_public(oa._bot_load())
+    assert pub["wake"]["status"] == "timeout"
+    assert "summary" in pub
