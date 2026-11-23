@@ -26,8 +26,21 @@ def test_bot_summary_online():
             "wake": {"status": "ok", "message": "done"},
         }
     )
-    assert "在线" in s
+    assert "机器人在线" in s
     assert "PC1" in s
+
+
+def test_bot_summary_agent_alive_qq_offline():
+    s = oa._bot_summary(
+        {
+            "online": False,
+            "agent_alive": True,
+            "host": "PC2",
+            "detail": "qq down",
+            "wake": None,
+        }
+    )
+    assert "看门狗在线·QQ离线" in s
 
 
 def test_bot_summary_agent_dead():
@@ -40,7 +53,7 @@ def test_bot_summary_agent_dead():
             "wake": None,
         }
     )
-    assert "看门狗" in s or "agent" in s.lower()
+    assert "看门狗离线" in s
 
 
 def test_bot_public_marks_timeout(monkeypatch, tmp_path):
@@ -63,4 +76,7 @@ def test_bot_public_marks_timeout(monkeypatch, tmp_path):
     oa._bot_save(state)
     pub = oa._bot_public(oa._bot_load())
     assert pub["wake"]["status"] == "timeout"
-    assert "summary" in pub
+    msg = pub["wake"]["message"]
+    assert "timeout" in msg.lower() or f"{int(oa._WAKE_TTL_S)}s" in msg
+    assert pub.get("summary")
+    assert "唤醒" in pub["summary"] or "timeout" in pub["summary"].lower()

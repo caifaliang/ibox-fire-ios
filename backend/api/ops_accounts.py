@@ -474,7 +474,7 @@ def _bot_summary(pub_like: Dict[str, Any]) -> str:
         parts.append("看门狗离线")
     if host:
         parts.append(host)
-    if wake_status and wake_status not in ("ok",):
+    if wake_status and wake_status != "ok":
         parts.append(f"唤醒:{wake_status}")
     if wake_message and wake_status in ("fail", "timeout", "need_qr", "running", "pending"):
         parts.append(wake_message[:80])
@@ -494,7 +494,7 @@ def _bot_public(state: Dict[str, Any]) -> Dict[str, Any]:
             wake = {
                 **wake,
                 "status": "timeout",
-                "message": "唤醒超时（120s，agent 未完成或云端未上线）",
+                "message": f"唤醒超时（{int(_WAKE_TTL_S)}s，agent 未完成或云端未上线）",
                 "finished_at": now,
             }
             state = {**state, "wake": wake}
