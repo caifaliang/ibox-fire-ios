@@ -80,3 +80,22 @@ def test_bot_public_marks_timeout(monkeypatch, tmp_path):
     assert "timeout" in msg.lower() or f"{int(oa._WAKE_TTL_S)}s" in msg
     assert pub.get("summary")
     assert "唤醒" in pub["summary"] or "timeout" in pub["summary"].lower()
+
+
+def test_qr_store_roundtrip(monkeypatch, tmp_path):
+    monkeypatch.setattr(oa, "_DIR", str(tmp_path))
+    monkeypatch.setattr(oa, "_BOT_QR_FILE", str(tmp_path / "agent_qr.png"))
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 80
+    path = oa._store_agent_qr(png)
+    assert os.path.isfile(path)
+    assert oa._load_agent_qr_bytes() == png
+
+
+def test_qr_reject_small(monkeypatch, tmp_path):
+    monkeypatch.setattr(oa, "_DIR", str(tmp_path))
+    monkeypatch.setattr(oa, "_BOT_QR_FILE", str(tmp_path / "agent_qr.png"))
+    try:
+        oa._store_agent_qr(b"tiny")
+        assert False, "expected ValueError"
+    except ValueError:
+        pass

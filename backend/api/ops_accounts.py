@@ -12,7 +12,7 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
@@ -28,6 +28,7 @@ except Exception:
 _POOL_FILE = os.path.join(_DIR, "pool.json")
 _PENDING_FILE = os.path.join(_DIR, "qq_pending.json")
 _BOT_FILE = os.path.join(_DIR, "bot_runtime.json")
+_BOT_QR_FILE = os.path.join(_DIR, "agent_qr.png")
 _JOB_NOTIFY_FILE = os.path.join(_DIR, "job_notify.json")
 _AGENT_STALE_S = 90.0
 _WAKE_TTL_S = 120.0
@@ -725,10 +726,38 @@ def bot_status(x_ops_secret: Optional[str] = Header(None, alias="X-Ops-Secret"))
     return _bot_public(state)
 
 
+def _store_agent_qr(data: bytes) -> str:
+    if not data or len(data) < 64:
+        raise ValueError("qr too small")
+    tmp = _BOT_QR_FILE + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, _BOT_QR_FILE)
+    return _BOT_QR_FILE
+
+
+def _load_agent_qr_bytes() -> Optional[bytes]:
+    try:
+        if not os.path.isfile(_BOT_QR_FILE):
+            return None
+        with open(_BOT_QR_FILE, "rb") as f:
+            data = f.read()
+        return data if len(data) >= 64 else None
+    except Exception:
+        return None
+
+
 @router.get("/bot/qr")
 def bot_qr(x_ops_secret: Optional[str] = Header(None, alias="X-Ops-Secret")):
-    """返回最新 NapCat 登录二维码 PNG（需 Ops Secret）。"""
+    """返回最新 NapCat 登录二维码 PNG（需 Ops Secret）。优先 agent 上传。"""
     _require_ops(x_ops_secret)
+    uploaded = _load_agent_qr_bytes()
+    if uploaded:
+        return Response(
+            content=uploaded,
+            media_type="image/png",
+            headers={"Cache-Control": "no-store", "X-Ops-Qr-Source": "agent"},
+        )
     ok, info = _sync_napcat_qr()
     path = info if ok else os.path.join(_cloud_napcat_dir(), "qrcode.png")
     if not os.path.isfile(path) or os.path.getsize(path) < 64:
@@ -738,7 +767,11 @@ def bot_qr(x_ops_secret: Optional[str] = Header(None, alias="X-Ops-Secret")):
     return Response(
         content=data,
         media_type="image/png",
-        headers={"Cache-Control": "no-store", "X-Ops-Qr-Synced": "1" if ok else "0"},
+        headers={
+            "Cache-Control": "no-store",
+            "X-Ops-Qr-Synced": "1" if ok else "0",
+            "X-Ops-Qr-Source": "cloud",
+        },
     )
 
 
@@ -883,6 +916,21 @@ def bot_agent_result(
     state["agent_seen_at"] = now
     _bot_save(state)
     return {"ok": True, "wake": state["wake"]}
+
+
+@router.post("/bot/agent/qr")
+async def bot_agent_qr(
+    request: Request,
+    x_ops_secret: Optional[str] = Header(None, alias="X-Ops-Secret"),
+):
+    """本机 agent 上传最新登录二维码 PNG。"""
+    _require_ops(x_ops_secret)
+    data = await request.body()
+    try:
+        path = _store_agent_qr(data)
+    except ValueError as e:
+        raise HTTPException(400, detail=str(e))
+    return {"ok": True, "bytes": len(data), "path": path}
 
 
 # ── 抢合/抢购结束后 QQ 私聊结果推送 ──────────────────────────────────────────
