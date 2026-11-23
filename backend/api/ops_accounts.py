@@ -29,6 +29,8 @@ _POOL_FILE = os.path.join(_DIR, "pool.json")
 _PENDING_FILE = os.path.join(_DIR, "qq_pending.json")
 _BOT_FILE = os.path.join(_DIR, "bot_runtime.json")
 _BOT_QR_FILE = os.path.join(_DIR, "agent_qr.png")
+_BOT_QR_MAX_BYTES = 1_048_576
+_BOT_QR_TTL_S = 600.0
 _JOB_NOTIFY_FILE = os.path.join(_DIR, "job_notify.json")
 _AGENT_STALE_S = 90.0
 _WAKE_TTL_S = 120.0
@@ -727,8 +729,12 @@ def bot_status(x_ops_secret: Optional[str] = Header(None, alias="X-Ops-Secret"))
 
 
 def _store_agent_qr(data: bytes) -> str:
-    if not data or len(data) < 64:
+    if not data:
+        raise ValueError("qr empty")
+    if len(data) < 64:
         raise ValueError("qr too small")
+    if len(data) > _BOT_QR_MAX_BYTES:
+        raise ValueError("qr too large")
     tmp = _BOT_QR_FILE + ".tmp"
     with open(tmp, "wb") as f:
         f.write(data)
@@ -736,9 +742,20 @@ def _store_agent_qr(data: bytes) -> str:
     return _BOT_QR_FILE
 
 
+def _clear_agent_qr() -> None:
+    try:
+        if os.path.isfile(_BOT_QR_FILE):
+            os.remove(_BOT_QR_FILE)
+    except Exception:
+        pass
+
+
 def _load_agent_qr_bytes() -> Optional[bytes]:
     try:
         if not os.path.isfile(_BOT_QR_FILE):
+            return None
+        age = time.time() - os.path.getmtime(_BOT_QR_FILE)
+        if age > _BOT_QR_TTL_S:
             return None
         with open(_BOT_QR_FILE, "rb") as f:
             data = f.read()
@@ -914,6 +931,8 @@ def bot_agent_result(
     state["online"] = bool(body.online) if st == "ok" else bool(body.online)
     state["detail"] = (body.message or state.get("detail") or "").strip()[:200]
     state["agent_seen_at"] = now
+    if st == "ok":
+        _clear_agent_qr()
     _bot_save(state)
     return {"ok": True, "wake": state["wake"]}
 
@@ -927,10 +946,10 @@ async def bot_agent_qr(
     _require_ops(x_ops_secret)
     data = await request.body()
     try:
-        path = _store_agent_qr(data)
+        _store_agent_qr(data)
     except ValueError as e:
         raise HTTPException(400, detail=str(e))
-    return {"ok": True, "bytes": len(data), "path": path}
+    return {"ok": True, "bytes": len(data)}
 
 
 # ── 抢合/抢购结束后 QQ 私聊结果推送 ──────────────────────────────────────────

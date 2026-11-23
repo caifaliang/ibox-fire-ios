@@ -3,6 +3,8 @@ import os
 import sys
 import time
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from api import ops_accounts as oa
@@ -94,8 +96,23 @@ def test_qr_store_roundtrip(monkeypatch, tmp_path):
 def test_qr_reject_small(monkeypatch, tmp_path):
     monkeypatch.setattr(oa, "_DIR", str(tmp_path))
     monkeypatch.setattr(oa, "_BOT_QR_FILE", str(tmp_path / "agent_qr.png"))
-    try:
+    with pytest.raises(ValueError):
         oa._store_agent_qr(b"tiny")
-        assert False, "expected ValueError"
-    except ValueError:
-        pass
+
+
+def test_qr_reject_huge(monkeypatch, tmp_path):
+    monkeypatch.setattr(oa, "_DIR", str(tmp_path))
+    monkeypatch.setattr(oa, "_BOT_QR_FILE", str(tmp_path / "agent_qr.png"))
+    huge = b"\x89PNG\r\n\x1a\n" + b"0" * (oa._BOT_QR_MAX_BYTES)
+    with pytest.raises(ValueError):
+        oa._store_agent_qr(huge)
+
+
+def test_qr_stale_mtime(monkeypatch, tmp_path):
+    monkeypatch.setattr(oa, "_DIR", str(tmp_path))
+    qr_path = str(tmp_path / "agent_qr.png")
+    monkeypatch.setattr(oa, "_BOT_QR_FILE", qr_path)
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 80
+    oa._store_agent_qr(png)
+    monkeypatch.setattr(os.path, "getmtime", lambda p: time.time() - oa._BOT_QR_TTL_S - 1)
+    assert oa._load_agent_qr_bytes() is None
