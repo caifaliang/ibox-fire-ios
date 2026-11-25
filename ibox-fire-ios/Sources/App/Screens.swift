@@ -224,24 +224,73 @@ struct CollSearchBox: View {
     let hits: [CollHit]
     let label: String
     let onPick: (CollHit) -> Void
+    var onFetchRecent: (() -> Void)? = nil
+    var onLoadMoreRecent: (() -> Void)? = nil
+    var recentLoading: Bool = false
+    var recentHasMore: Bool = false
+    var searchMode: String = "query"
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            TextField(label, text: $query).fieldStyle()
+            HStack(spacing: 8) {
+                TextField(label, text: $query).fieldStyle()
+                if let onFetchRecent {
+                    Button(recentLoading ? "获取中…" : "获取藏品") { onFetchRecent() }
+                        .buttonStyle(SecondaryButtonStyle())
+                        .disabled(recentLoading)
+                        .fixedSize()
+                }
+            }
             if hits.isEmpty {
-                Text(query.count >= 2 ? "无匹配 · 换个关键词" : "输入藏品名称关键词")
-                    .font(.caption).foregroundStyle(.secondary)
+                Text(
+                    recentLoading ? "加载中…"
+                    : (query.count >= 2 ? "无匹配 · 换个关键词" : "输入藏品名称，或点「获取藏品」")
+                )
+                .font(.caption).foregroundStyle(.secondary)
             } else {
-                ForEach(hits.prefix(12)) { h in
+                ForEach(hits.prefix(40)) { h in
                     Button {
                         onPick(h)
                     } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(h.name).font(.subheadline).foregroundStyle(.primary)
-                            Text("GID \(h.id)").font(.caption2).foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            if let u = URL(string: h.coverUrl), !h.coverUrl.isEmpty {
+                                AsyncImage(url: u) { phase in
+                                    switch phase {
+                                    case .success(let img):
+                                        img.resizable().scaledToFill()
+                                    default:
+                                        Color(white: 0.93)
+                                    }
+                                }
+                                .frame(width: 36, height: 36)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            } else {
+                                Text("无图")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 36, height: 36)
+                                    .background(Color(white: 0.93), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(h.name).font(.subheadline).foregroundStyle(.primary).lineLimit(2)
+                                Text(
+                                    "GID \(h.id)"
+                                    + (h.floorPrice > 0 ? " · 地板 ¥\(Int(h.floorPrice))" : "")
+                                    + (h.consignmentStatus == 1 ? " · 已开寄售" : "")
+                                )
+                                .font(.caption2).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
                     }
                     Divider()
+                }
+                if searchMode == "recent", recentHasMore, let onLoadMoreRecent {
+                    Button(recentLoading ? "加载中…" : "再加载") { onLoadMoreRecent() }
+                        .font(.caption)
+                        .frame(maxWidth: .infinity)
+                        .disabled(recentLoading)
                 }
             }
         }
@@ -311,10 +360,13 @@ struct IboxLoginCard: View {
     var body: some View {
         Card {
             VStack(alignment: .leading, spacing: Space.m) {
-                SectionHeader(title: "登录 iBox", subtitle: "开火账号")
+                SectionHeader(title: "登录 iBox", subtitle: "开火账号 · 本机极验")
+                Text("点击获取验证码后请完成本机极验弹层，再用本页发出的短信验证码登录。")
+                    .font(Typo.caption)
+                    .foregroundStyle(Palette.textSecondary)
                 AppTextField(label: "手机号", text: $vm.iboxPhone, keyboard: .phonePad)
                 AppTextField(label: "验证码", text: $vm.iboxCode, keyboard: .numberPad, error: vm.iboxLoginError)
-                Button(vm.smsLoading ? "发送中…" : "获取验证码") { vm.sendSms() }
+                Button(vm.smsLoading ? "请完成验证…" : "获取验证码") { vm.requestSendSms() }
                     .buttonStyle(SecondaryButtonStyle())
                     .disabled(vm.smsLoading)
                 if vm.smsSent {
@@ -339,6 +391,11 @@ struct IboxLoginCard: View {
                     Button("验证 Token") { vm.loginToken() }
                         .buttonStyle(SecondaryButtonStyle())
                 }
+            }
+        }
+        .sheet(isPresented: $vm.showGeetestSheet) {
+            Geetest4Sheet { outcome in
+                vm.sendSmsAfterGeetest(outcome)
             }
         }
     }
@@ -859,7 +916,17 @@ struct BuyPane: View {
             if !vm.iboxLoggedIn {
                 IboxLoginCard()
             } else if vm.buyGid <= 0 {
-                CollSearchBox(query: Binding(get: { vm.collSearch }, set: { vm.searchColl($0) }), hits: vm.collHits, label: "搜索藏品", onPick: { vm.pickColl($0, target: "buy") })
+                CollSearchBox(
+                    query: Binding(get: { vm.collSearch }, set: { vm.searchColl($0) }),
+                    hits: vm.collHits,
+                    label: "搜索藏品",
+                    onPick: { vm.pickColl($0, target: "buy") },
+                    onFetchRecent: { vm.fetchRecentCollections(reset: true) },
+                    onLoadMoreRecent: { vm.fetchRecentCollections(reset: false) },
+                    recentLoading: vm.collRecentLoading,
+                    recentHasMore: vm.collRecentHasMore,
+                    searchMode: vm.collSearchMode
+                )
             } else {
                 PickedBar(title: vm.buyCname, subtitle: "GID \(vm.buyGid)", onClear: { vm.buyGid = 0; vm.buyCname = "" })
                 TextField("目标价 ≤¥", text: $vm.buyPrice).keyboardType(.decimalPad).fieldStyle()
@@ -899,7 +966,17 @@ struct SellPane: View {
             if !vm.iboxLoggedIn {
                 IboxLoginCard()
             } else if vm.sellGid <= 0 {
-                CollSearchBox(query: Binding(get: { vm.collSearch }, set: { vm.searchColl($0) }), hits: vm.collHits, label: "搜索藏品", onPick: { vm.pickColl($0, target: "sell") })
+                CollSearchBox(
+                    query: Binding(get: { vm.collSearch }, set: { vm.searchColl($0) }),
+                    hits: vm.collHits,
+                    label: "搜索藏品",
+                    onPick: { vm.pickColl($0, target: "sell") },
+                    onFetchRecent: { vm.fetchRecentCollections(reset: true) },
+                    onLoadMoreRecent: { vm.fetchRecentCollections(reset: false) },
+                    recentLoading: vm.collRecentLoading,
+                    recentHasMore: vm.collRecentHasMore,
+                    searchMode: vm.collSearchMode
+                )
             } else {
                 PickedBar(title: vm.sellCname, subtitle: "GID \(vm.sellGid)", onClear: { vm.sellGid = 0; vm.sellCname = "" })
                 TextField("最低接受价 ≥¥", text: $vm.sellPrice).keyboardType(.decimalPad).fieldStyle()
@@ -928,7 +1005,12 @@ struct PrecisionPane: View {
                     query: Binding(get: { vm.collSearch }, set: { vm.searchColl($0) }),
                     hits: vm.collHits,
                     label: "搜索藏品",
-                    onPick: { vm.pickColl($0, target: "precision") }
+                    onPick: { vm.pickColl($0, target: "precision") },
+                    onFetchRecent: { vm.fetchRecentCollections(reset: true) },
+                    onLoadMoreRecent: { vm.fetchRecentCollections(reset: false) },
+                    recentLoading: vm.collRecentLoading,
+                    recentHasMore: vm.collRecentHasMore,
+                    searchMode: vm.collSearchMode
                 )
             } else {
                 PickedBar(title: vm.precisionCname, subtitle: "GID \(vm.precisionGid)", onClear: { vm.clearPrecision() })
@@ -1039,7 +1121,17 @@ struct BatchPane: View {
             if !vm.iboxLoggedIn {
                 IboxLoginCard()
             } else if vm.batchGid <= 0 {
-                CollSearchBox(query: Binding(get: { vm.collSearch }, set: { vm.searchColl($0) }), hits: vm.collHits, label: "搜索藏品", onPick: { vm.pickColl($0, target: "batch") })
+                CollSearchBox(
+                    query: Binding(get: { vm.collSearch }, set: { vm.searchColl($0) }),
+                    hits: vm.collHits,
+                    label: "搜索藏品",
+                    onPick: { vm.pickColl($0, target: "batch") },
+                    onFetchRecent: { vm.fetchRecentCollections(reset: true) },
+                    onLoadMoreRecent: { vm.fetchRecentCollections(reset: false) },
+                    recentLoading: vm.collRecentLoading,
+                    recentHasMore: vm.collRecentHasMore,
+                    searchMode: vm.collSearchMode
+                )
             } else {
                 PickedBar(title: vm.batchCname, subtitle: "GID \(vm.batchGid)", onClear: { vm.batchGid = 0; vm.batchCname = "" })
                 HStack {
@@ -1267,7 +1359,17 @@ struct QueryPane: View {
             if !vm.iboxLoggedIn {
                 IboxLoginCard()
             } else if vm.queryGid <= 0 {
-                CollSearchBox(query: Binding(get: { vm.collSearch }, set: { vm.searchColl($0) }), hits: vm.collHits, label: "搜索藏品", onPick: { vm.pickColl($0, target: "query") })
+                CollSearchBox(
+                    query: Binding(get: { vm.collSearch }, set: { vm.searchColl($0) }),
+                    hits: vm.collHits,
+                    label: "搜索藏品",
+                    onPick: { vm.pickColl($0, target: "query") },
+                    onFetchRecent: { vm.fetchRecentCollections(reset: true) },
+                    onLoadMoreRecent: { vm.fetchRecentCollections(reset: false) },
+                    recentLoading: vm.collRecentLoading,
+                    recentHasMore: vm.collRecentHasMore,
+                    searchMode: vm.collSearchMode
+                )
             } else {
                 PickedBar(title: vm.queryCname, subtitle: "GID \(vm.queryGid)", onClear: {
                     vm.queryGid = 0; vm.queryCname = ""

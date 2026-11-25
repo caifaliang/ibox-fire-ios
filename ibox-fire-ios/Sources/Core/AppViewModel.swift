@@ -186,6 +186,14 @@ final class AppViewModel: ObservableObject {
 
     @Published var collSearch = ""
     @Published var collHits: [CollHit] = []
+    @Published var collRecentLoading = false
+    @Published var collRecentHasMore = false
+    @Published var collSearchMode = "query" // query | recent
+    @Published var showGeetestSheet = false
+    private var fastIndex: [CollHit] = []
+    private var fastIndexReady = false
+    private var recentOffset = 0
+    private let recentPage = 20
 
     // 全盘捡漏
     @Published var segSnipeSegments: [SegmentInfo] = []
@@ -429,6 +437,7 @@ final class AppViewModel: ObservableObject {
     init() {
         iboxPhone = prefs.string(forKey: kPhone) ?? ""
         workers = prefs.object(forKey: kWorkers) as? Int ?? 10
+        ensureFastIndex()
         let route = prefs.string(forKey: kSynthRoute)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         synthRoute = (route == "proxy") ? "proxy" : "direct"
         if prefs.object(forKey: kSynthAllowBatch) != nil {
@@ -787,26 +796,51 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func sendSms() {
+    func requestSendSms() {
         guard requireVip() else { return }
         let phone = iboxPhone.filter { !$0.isWhitespace }
         guard phone.count >= 11 else { iboxLoginError = "请输入手机号"; return }
         smsLoading = true
-        iboxLoginError = ""
+        iboxLoginError = "请完成本机极验…"
         smsSent = false
         prefs.set(phone, forKey: kPhone)
-        Task {
-            do {
-                try await api.sendSmsAuto(phone: phone)
-                smsSent = true
-                smsLoading = false
-                appendLog("验证码已发送", type: "buy")
-            } catch {
-                iboxLoginError = error.localizedDescription
-                smsLoading = false
+        showGeetestSheet = true
+    }
+
+    func sendSmsAfterGeetest(_ outcome: Geetest4Outcome) {
+        showGeetestSheet = false
+        switch outcome {
+        case .cancelled:
+            smsLoading = false
+            iboxLoginError = "已取消验证"
+        case .error(let msg):
+            smsLoading = false
+            iboxLoginError = msg
+        case .ok(let ticket):
+            let phone = iboxPhone.filter { !$0.isWhitespace }
+            smsLoading = true
+            iboxLoginError = ""
+            Task {
+                do {
+                    let did = api.currentLoginDeviceId()
+                    try await LocalSailAuth.sendSms(phone: phone, deviceId: did, ticket: ticket)
+                    await MainActor.run {
+                        smsSent = true
+                        smsLoading = false
+                        appendLog("验证码已发送", type: "buy")
+                    }
+                } catch {
+                    await MainActor.run {
+                        iboxLoginError = error.localizedDescription
+                        smsLoading = false
+                    }
+                }
             }
         }
     }
+
+    /// 兼容旧调用名
+    func sendSms() { requestSendSms() }
 
     func loginSms() {
         guard requireVip() else { return }
@@ -815,7 +849,8 @@ final class AppViewModel: ObservableObject {
         iboxLoginError = ""
         Task {
             do {
-                let (token, uid) = try await api.loginSms(phone: phone, code: iboxCode)
+                let did = api.currentLoginDeviceId()
+                let (token, uid) = try await LocalSailAuth.loginVerify(phone: phone, code: iboxCode, deviceId: did)
                 iboxToken = token
                 iboxLoggedIn = true
                 loginLoading = false
@@ -1085,18 +1120,107 @@ final class AppViewModel: ObservableObject {
         return false
     }
 
-    func searchColl(_ q: String) {
-        collSearch = q
-        let qq = q.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !qq.isEmpty else { collHits = []; return }
+    func ensureFastIndex(force: Bool = false) {
+        if !force, fastIndexReady, !fastIndex.isEmpty { return }
         Task {
             do {
-                collHits = Array((try await api.searchCollections(qq)).prefix(20))
+                let list = try await api.fetchFastIndex()
+                await MainActor.run {
+                    fastIndex = list
+                    fastIndexReady = !list.isEmpty
+                }
+            } catch {}
+        }
+    }
+
+    private func localFilterByName(_ q: String, limit: Int = 30) -> [CollHit] {
+        let needle = q.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return [] }
+        let lower = needle.lowercased()
+        var prefix: [CollHit] = []
+        var mid: [CollHit] = []
+        for it in fastIndex {
+            let nm = it.name
+            if nm.hasPrefix(needle) || nm.lowercased().hasPrefix(lower) { prefix.append(it) }
+            else if nm.contains(needle) || nm.lowercased().contains(lower) { mid.append(it) }
+        }
+        let rank: (CollHit, CollHit) -> Bool = { a, b in
+            if a.consignmentStatus != b.consignmentStatus { return a.consignmentStatus > b.consignmentStatus }
+            return a.id > b.id
+        }
+        return Array((prefix.sorted(by: rank) + mid.sorted(by: rank)).prefix(limit))
+    }
+
+    func searchColl(_ q: String) {
+        collSearch = q
+        collSearchMode = "query"
+        collRecentHasMore = false
+        let qq = q.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !qq.isEmpty else { collHits = []; return }
+        if fastIndexReady, !fastIndex.isEmpty {
+            collHits = localFilterByName(qq)
+            if collHits.count < 3 {
+                Task {
+                    do {
+                        let list = try await api.searchCollections(qq, live: true)
+                        await MainActor.run {
+                            guard collSearch.trimmingCharacters(in: .whitespacesAndNewlines) == qq else { return }
+                            collHits = Array(list.prefix(30))
+                        }
+                    } catch {}
+                }
+            }
+            return
+        }
+        ensureFastIndex()
+        Task {
+            do {
+                collHits = Array((try await api.searchCollections(qq, live: false)).prefix(20))
                 if collHits.isEmpty { appendLog("搜索无结果: \(qq)") }
             } catch {
                 collHits = []
                 appendLog("搜索失败 \(error.localizedDescription)", type: "error")
             }
+        }
+    }
+
+    func fetchRecentCollections(reset: Bool = true) {
+        if reset {
+            collRecentLoading = true
+            collSearchMode = "recent"
+            collSearch = ""
+            collHits = []
+            recentOffset = 0
+        } else {
+            guard collRecentHasMore, !collRecentLoading else { return }
+            collRecentLoading = true
+        }
+        Task {
+            if !fastIndexReady || fastIndex.isEmpty {
+                if let list = try? await api.fetchFastIndex() {
+                    await MainActor.run {
+                        fastIndex = list
+                        fastIndexReady = !list.isEmpty
+                    }
+                }
+            }
+            var rows: [CollHit] = []
+            if fastIndexReady {
+                let listed = fastIndex.filter { $0.consignmentStatus == 1 }
+                let off = reset ? 0 : recentOffset
+                rows = Array(listed.dropFirst(off).prefix(recentPage))
+            }
+            if rows.isEmpty, reset {
+                rows = (try? await api.recentCollections(offset: 0, limit: recentPage, refresh: false)) ?? []
+            }
+            await MainActor.run {
+                if reset { collHits = rows } else { collHits.append(contentsOf: rows) }
+                recentOffset = (reset ? 0 : recentOffset) + rows.count
+                collRecentHasMore = rows.count >= recentPage
+                collRecentLoading = false
+                collSearchMode = "recent"
+            }
+            if reset { ensureFastIndex() }
         }
     }
 

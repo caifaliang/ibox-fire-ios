@@ -1,0 +1,93 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+  <title>安全验证</title>
+  <style>
+    html, body { margin: 0; padding: 0; background: #f7f7f8; font-family: system-ui, sans-serif; }
+    .wrap { padding: 20px 16px; }
+    .title { font-size: 16px; font-weight: 600; color: #111; }
+    .sub { margin-top: 6px; font-size: 12px; color: #666; }
+    #status { margin-top: 16px; font-size: 13px; color: #888; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="title">安全验证</div>
+    <div class="sub">请完成本机极验后发送短信验证码</div>
+    <div id="status">正在加载验证组件…</div>
+  </div>
+  <script>
+    var CAPTCHA_ID = '0d4b08eac1cbdcad36bbf607c5bf3e1b';
+    var SRCS = [
+      'https://static.geetest.com/v4/gt4.js',
+      'https://static.geevisit.com/v4/gt4.js'
+    ];
+    function setStatus(t) {
+      var el = document.getElementById('status');
+      if (el) el.textContent = t;
+    }
+    function post(type, payload) {
+      try {
+        window.webkit.messageHandlers.iboxGt4.postMessage({ type: type, payload: payload || {} });
+      } catch (e) {}
+    }
+    function loadScript(i) {
+      if (typeof window.initGeetest4 === 'function') { boot(); return; }
+      if (i >= SRCS.length) {
+        setStatus('极验脚本加载失败');
+        post('error', { message: '极验脚本加载失败' });
+        return;
+      }
+      var s = document.createElement('script');
+      s.src = SRCS[i];
+      s.async = true;
+      s.onload = function () {
+        if (typeof window.initGeetest4 === 'function') boot();
+        else loadScript(i + 1);
+      };
+      s.onerror = function () { loadScript(i + 1); };
+      document.head.appendChild(s);
+    }
+    function boot() {
+      setStatus('请完成验证…');
+      try {
+        window.initGeetest4({
+          captchaId: CAPTCHA_ID,
+          product: 'bind',
+          language: 'zho'
+        }, function (obj) {
+          obj.onReady(function () {
+            try { obj.showCaptcha(); } catch (e) {
+              post('error', { message: '无法打开极验' });
+            }
+          });
+          obj.onSuccess(function () {
+            try {
+              var v = obj.getValidate() || {};
+              post('success', {
+                captcha_id: v.captcha_id || CAPTCHA_ID,
+                lot_number: v.lot_number || '',
+                captcha_output: v.captcha_output || '',
+                pass_token: v.pass_token || '',
+                gen_time: v.gen_time || ''
+              });
+            } catch (e) {
+              post('error', { message: '读取极验结果失败' });
+            }
+          });
+          obj.onClose(function () { post('cancel', {}); });
+          obj.onError(function (err) {
+            var msg = (err && (err.msg || err.message || err.desc)) || '极验异常';
+            post('error', { message: String(msg) });
+          });
+        });
+      } catch (e) {
+        post('error', { message: String((e && e.message) || e || '初始化失败') });
+      }
+    }
+    loadScript(0);
+  </script>
+</body>
+</html>

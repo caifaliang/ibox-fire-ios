@@ -22,6 +22,11 @@ struct QuotaInfo: Equatable {
 struct CollHit: Identifiable, Equatable {
     var id: Int64
     var name: String
+    var coverUrl: String = ""
+    var consignmentStatus: Int = 0
+    var floorPrice: Double = 0
+    var volume: Double = 0
+    var source: String = ""
 }
 
 struct TradeRecordRow: Identifiable, Equatable {
@@ -660,22 +665,49 @@ final class ApiRepository {
         )
     }
 
-    func searchCollections(_ q: String) async throws -> [CollHit] {
+    func fetchFastIndex() async throws -> [CollHit] {
+        let url = URL(string: "\(base())/collections/fast-index")!
+        let (data, _) = try await siteSession(timeout: 30).data(from: url)
+        let o = jsonObject(data)
+        let items = o["items"] as? [Any] ?? []
+        return items.compactMap { el in
+            guard let row = el as? [Any], row.count >= 2 else { return nil }
+            let id = JSONX.int64Val(row[0]) ?? 0
+            let name = (row[1] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard id > 0, !name.isEmpty else { return nil }
+            let cover = row.count > 2 ? (row[2] as? String) ?? "" : ""
+            let cs = row.count > 3 ? Int(JSONX.int64Val(row[3]) ?? 0) : 0
+            return CollHit(id: id, name: name, coverUrl: cover, consignmentStatus: cs, source: "local")
+        }
+    }
+
+    func recentCollections(offset: Int = 0, limit: Int = 20, refresh: Bool = false) async throws -> [CollHit] {
+        let url = URL(string: "\(base())/collections/recent?offset=\(offset)&limit=\(limit)&refresh=\(refresh ? 1 : 0)")!
+        let (data, _) = try await siteSession(timeout: refresh ? 25 : 12).data(from: url)
+        return parseCollHits(data: data, textHint: String(data: data, encoding: .utf8))
+    }
+
+    func searchCollections(_ q: String, live: Bool = false) async throws -> [CollHit] {
         let qq = q.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !qq.isEmpty else { return [] }
         let enc = qq.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? qq
-        let url = URL(string: "\(base())/collections/search?q=\(enc)")!
-        let (data, resp) = try await siteSession().data(from: url)
+        let url = URL(string: "\(base())/collections/search?q=\(enc)&live=\(live ? 1 : 0)")!
+        let (data, resp) = try await siteSession(timeout: live ? 25 : 12).data(from: url)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if code >= 400 {
+            let o = jsonObject(data)
+            throw NSError(domain: "search", code: code, userInfo: [NSLocalizedDescriptionKey: o["detail"] as? String ?? "搜索失败 HTTP\(code)"])
+        }
+        return parseCollHits(data: data, textHint: String(data: data, encoding: .utf8)).filter { $0.id > 0 }
+    }
+
+    private func parseCollHits(data: Data, textHint: String?) -> [CollHit] {
+        let text = (textHint ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let arr: [[String: Any]]
         if text.hasPrefix("[") {
             arr = (try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]) ?? []
         } else {
             let o = jsonObject(data)
-            if code >= 400 {
-                throw NSError(domain: "search", code: code, userInfo: [NSLocalizedDescriptionKey: o["detail"] as? String ?? "搜索失败 HTTP\(code)"])
-            }
             arr = (o["items"] as? [[String: Any]])
                 ?? (o["results"] as? [[String: Any]])
                 ?? (o["data"] as? [[String: Any]])
@@ -689,7 +721,21 @@ final class ApiRepository {
                 ?? 0
             let name = (row["name"] as? String) ?? (row["title"] as? String) ?? ""
             guard id > 0 else { return nil }
-            return CollHit(id: id, name: name.isEmpty ? "GID \(id)" : name)
+            let cover = (row["cover_url"] as? String) ?? (row["coverUrl"] as? String) ?? ""
+            let cs = Int(JSONX.int64Val(row["consignment_status"]) ?? JSONX.int64Val(row["consignmentStatus"]) ?? 0)
+            let floor = (row["floor_price"] as? Double)
+                ?? (row["floorPrice"] as? Double)
+                ?? Double(JSONX.int64Val(row["floor_price"]) ?? 0)
+            let vol = (row["volume"] as? Double) ?? Double(JSONX.int64Val(row["volume"]) ?? 0)
+            return CollHit(
+                id: id,
+                name: name.isEmpty ? "GID \(id)" : name,
+                coverUrl: cover,
+                consignmentStatus: cs,
+                floorPrice: floor,
+                volume: vol,
+                source: (row["source"] as? String) ?? ""
+            )
         }
     }
 
@@ -814,6 +860,8 @@ final class ApiRepository {
     private let loginDeviceKey = "ibox.login.deviceId"
 
     /// 短信与验证码登录共用。换掉这个号，已发出的验证码会失效。
+    func currentLoginDeviceId() -> String { loginDeviceId() }
+
     private func loginDeviceId() -> String {
         if let saved = UserDefaults.standard.string(forKey: loginDeviceKey), saved.count >= 8 {
             return saved
