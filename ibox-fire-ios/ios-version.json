@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.12",
-  "build": "22",
-  "ipaUrl": "https://ai.iboxai.top/downloads/ibox-fire.ipa?v=22",
-  "notes": "本地极验短信登录；藏品秒搜+封面；获取藏品（寄售最新）",
+  "versionName": "1.0.13",
+  "build": "23",
+  "ipaUrl": "https://ai.iboxai.top/downloads/ibox-fire.ipa?v=23",
+  "notes": "修复本机极验弹层空白（https加载+延迟showCaptcha）",
   "force": false
 }

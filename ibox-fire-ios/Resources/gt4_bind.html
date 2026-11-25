@@ -2,14 +2,15 @@
 <html>
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
   <title>安全验证</title>
   <style>
-    html, body { margin: 0; padding: 0; background: #f7f7f8; font-family: system-ui, sans-serif; }
-    .wrap { padding: 20px 16px; }
+    html, body { margin: 0; padding: 0; min-height: 100%; background: #f7f7f8; font-family: system-ui, -apple-system, sans-serif; }
+    .wrap { padding: 20px 16px 40px; }
     .title { font-size: 16px; font-weight: 600; color: #111; }
     .sub { margin-top: 6px; font-size: 12px; color: #666; }
-    #status { margin-top: 16px; font-size: 13px; color: #888; }
+    #status { margin-top: 16px; font-size: 13px; color: #888; min-height: 1.4em; }
+    #captcha-box { margin-top: 12px; min-height: 48px; }
   </style>
 </head>
 <body>
@@ -17,6 +18,7 @@
     <div class="title">安全验证</div>
     <div class="sub">请完成本机极验后发送短信验证码</div>
     <div id="status">正在加载验证组件…</div>
+    <div id="captcha-box"></div>
   </div>
   <script>
     var CAPTCHA_ID = '0d4b08eac1cbdcad36bbf607c5bf3e1b';
@@ -24,15 +26,30 @@
       'https://static.geetest.com/v4/gt4.js',
       'https://static.geevisit.com/v4/gt4.js'
     ];
+    var _obj = null;
+    var _shown = false;
+    var _readyAt = 0;
+
     function setStatus(t) {
       var el = document.getElementById('status');
       if (el) el.textContent = t;
+      post('status', { message: String(t || '') });
     }
+
     function post(type, payload) {
       try {
-        window.webkit.messageHandlers.iboxGt4.postMessage({ type: type, payload: payload || {} });
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.iboxGt4) {
+          window.webkit.messageHandlers.iboxGt4.postMessage({ type: type, payload: payload || {} });
+          return;
+        }
       } catch (e) {}
+      try {
+        if (window.IboxGt4 && window.IboxGt4.postMessage) {
+          window.IboxGt4.postMessage(JSON.stringify({ type: type, payload: payload || {} }));
+        }
+      } catch (e2) {}
     }
+
     function loadScript(i) {
       if (typeof window.initGeetest4 === 'function') { boot(); return; }
       if (i >= SRCS.length) {
@@ -50,20 +67,49 @@
       s.onerror = function () { loadScript(i + 1); };
       document.head.appendChild(s);
     }
+
+    function tryShow(reason) {
+      if (!_obj || _shown) return;
+      try {
+        _obj.showCaptcha();
+        _shown = true;
+        setStatus('请在弹出层完成验证');
+      } catch (e) {
+        setStatus('打开验证失败，重试中…');
+        post('status', { message: 'showCaptcha fail: ' + reason });
+      }
+    }
+
     function boot() {
-      setStatus('请完成验证…');
+      setStatus('正在初始化验证…');
+      var readyTimer = setTimeout(function () {
+        if (!_shown) {
+          setStatus('验证组件超时，请关闭后重试');
+          post('error', { message: '极验初始化超时' });
+        }
+      }, 18000);
       try {
         window.initGeetest4({
           captchaId: CAPTCHA_ID,
           product: 'bind',
-          language: 'zho'
+          language: 'zho',
+          hideSuccess: true
         }, function (obj) {
+          _obj = obj;
           obj.onReady(function () {
-            try { obj.showCaptcha(); } catch (e) {
-              post('error', { message: '无法打开极验' });
-            }
+            _readyAt = Date.now();
+            setStatus('请完成验证…');
+            // sheet/webview 首帧常为 0 尺寸；延迟 + 再试一次
+            setTimeout(function () { tryShow('t1'); }, 120);
+            setTimeout(function () {
+              if (!_shown) tryShow('t2');
+            }, 450);
+            setTimeout(function () {
+              if (!_shown) tryShow('t3');
+            }, 900);
           });
           obj.onSuccess(function () {
+            clearTimeout(readyTimer);
             try {
               var v = obj.getValidate() || {};
               post('success', {
@@ -77,17 +123,24 @@
               post('error', { message: '读取极验结果失败' });
             }
           });
-          obj.onClose(function () { post('cancel', {}); });
+          obj.onClose(function () {
+            clearTimeout(readyTimer);
+            post('cancel', {});
+          });
           obj.onError(function (err) {
+            clearTimeout(readyTimer);
             var msg = (err && (err.msg || err.message || err.desc)) || '极验异常';
             post('error', { message: String(msg) });
           });
         });
       } catch (e) {
+        clearTimeout(readyTimer);
         post('error', { message: String((e && e.message) || e || '初始化失败') });
       }
     }
-    loadScript(0);
+
+    // 等一帧再拉脚本，避免 sheet 动画中立刻 init
+    setTimeout(function () { loadScript(0); }, 60);
   </script>
 </body>
 </html>
