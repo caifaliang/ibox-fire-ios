@@ -437,6 +437,7 @@ final class AppViewModel: ObservableObject {
     init() {
         iboxPhone = prefs.string(forKey: kPhone) ?? ""
         workers = prefs.object(forKey: kWorkers) as? Int ?? 10
+        LocalSailAuth.configureFromSiteBase(api.siteBase)
         ensureFastIndex()
         let route = prefs.string(forKey: kSynthRoute)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         synthRoute = (route == "proxy") ? "proxy" : "direct"

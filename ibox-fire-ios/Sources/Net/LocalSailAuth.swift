@@ -1,9 +1,36 @@
 import Foundation
 
-/// 本机直连 sail-api 发短信 / 验证码登录（对齐网站 local-gt4）。
+/// 本机极验票据 + 发短信 / 验证码登录。
+/// 默认走站点 `/oh5-api/sail-api…`（与网站一致），直连作回退。
 enum LocalSailAuth {
     static let captchaId = "0d4b08eac1cbdcad36bbf607c5bf3e1b"
-    private static let host = "https://sail-api.ibox.art"
+    private static let directHost = "https://sail-api.ibox.art"
+    private static var preferredHost = "https://ai.iboxai.top/oh5-api/sail-api.ibox.art"
+    private static let lock = NSLock()
+
+    static func configureFromSiteBase(_ siteBase: String) {
+        let raw = siteBase.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        var root = raw
+        if root.hasSuffix("/api") {
+            root = String(root.dropLast(4))
+        } else if let r = raw.components(separatedBy: "/api").first, !r.isEmpty {
+            root = r
+        }
+        if root.isEmpty { root = "https://ai.iboxai.top" }
+        lock.lock()
+        preferredHost = root + "/oh5-api/sail-api.ibox.art"
+        lock.unlock()
+    }
+
+    private static func hosts() -> [String] {
+        lock.lock()
+        let pref = preferredHost
+        lock.unlock()
+        var out: [String] = []
+        if !pref.isEmpty { out.append(pref) }
+        if pref != directHost { out.append(directHost) }
+        return out
+    }
 
     static func sendSms(phone: String, deviceId: String, ticket: Geetest4Ticket) async throws {
         let ph = phone.filter { !$0.isWhitespace }
@@ -19,7 +46,7 @@ enum LocalSailAuth {
         ].joined(separator: "&")
         let plain = try JSONSerialization.data(withJSONObject: ["phone": ph, "smsType": 1])
         let encBody = try IboxCrypto.encryptBody(String(data: plain, encoding: .utf8) ?? "")
-        let data = try await post(path: "/sms-service/sms-messages?\(qs)", body: encBody, deviceId: did)
+        let data = try await postWithFallback(path: "/sms-service/sms-messages?\(qs)", body: encBody, deviceId: did)
         let code = JSONX.int64Val(data["code"]) ?? -1
         guard code == 0 else {
             throw err((data["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "短信发送失败")
@@ -35,7 +62,7 @@ enum LocalSailAuth {
         let bodyObj: [String: Any] = ["phoneNumber": ph, "code": cd]
         let body = try JSONSerialization.data(withJSONObject: bodyObj)
         let bodyStr = String(data: body, encoding: .utf8) ?? "{}"
-        let data = try await post(path: "/box-server/api/v1/login/verify", body: bodyStr, deviceId: did)
+        let data = try await postWithFallback(path: "/box-server/api/v1/login/verify", body: bodyStr, deviceId: did)
         let biz = JSONX.int64Val(data["code"]) ?? -1
         if biz != 0 {
             let msg = (data["message"] as? String) ?? "登录失败"
@@ -58,15 +85,30 @@ enum LocalSailAuth {
         return (tok, uid)
     }
 
+    /// 对齐 URLSearchParams：对查询值做严格百分号编码（勿用 urlQueryAllowed，会放过 +&=）。
     private static func enc(_ s: String) -> String {
-        s.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? s
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
     }
 
     private static func err(_ m: String) -> NSError {
         NSError(domain: "LocalSailAuth", code: 1, userInfo: [NSLocalizedDescriptionKey: String(m.prefix(80))])
     }
 
-    private static func post(path: String, body: String, deviceId: String) async throws -> [String: Any] {
+    private static func postWithFallback(path: String, body: String, deviceId: String) async throws -> [String: Any] {
+        var last: Error?
+        for host in hosts() {
+            do {
+                return try await post(host: host, path: path, body: body, deviceId: deviceId)
+            } catch {
+                last = error
+            }
+        }
+        throw last ?? err("发码失败")
+    }
+
+    private static func post(host: String, path: String, body: String, deviceId: String) async throws -> [String: Any] {
         let p = path.hasPrefix("/") ? path : "/\(path)"
         guard let url = URL(string: host + p) else { throw err("坏 URL") }
         var req = URLRequest(url: url)
@@ -77,12 +119,13 @@ enum LocalSailAuth {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("Dart/3.11 (dart:io)", forHTTPHeaderField: "User-Agent")
         req.setValue("1", forHTTPHeaderField: "platform-type")
-        req.setValue("website", forHTTPHeaderField: "channel")
         req.setValue(deviceId, forHTTPHeaderField: "device-id")
         req.setValue(deviceId, forHTTPHeaderField: "DEVICE-ID")
         req.setValue(UUID().uuidString + "_android", forHTTPHeaderField: "msg-id")
         req.setValue("3.0.13", forHTTPHeaderField: "app-version")
         req.setValue("30013", forHTTPHeaderField: "app-version-number")
+        req.setValue("https://h5.ibox.art", forHTTPHeaderField: "Origin")
+        req.setValue("https://h5.ibox.art/", forHTTPHeaderField: "Referer")
         let (raw, resp) = try await URLSession.shared.data(for: req)
         let text = String(data: raw, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if text.isEmpty {
