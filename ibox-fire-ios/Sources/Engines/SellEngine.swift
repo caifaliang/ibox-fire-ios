@@ -113,18 +113,30 @@ final class SellEngine: @unchecked Sendable {
             var consecSkip = 0
             for po in candidates {
                 if stop || sold >= qty || holdings.isEmpty { break }
-                let poId = JSONX.int64Val(po["id"]) ?? 0
+                let poId = JSONX.int64Val(po["id"])
+                    ?? JSONX.int64Val(po["advanceOrderId"])
+                    ?? 0
                 let price = JSONX.doubleVal(po["price"]) ?? 0
-                let poRel = JSONX.int64Val(po["orderRelationId"]).flatMap { $0 > 0 ? $0 : nil }
-                    ?? JSONX.int64Val(po["groupId"]).flatMap { $0 > 0 ? $0 : nil }
-                    ?? cfg.groupId
+                // 官方要求 orderRelationId；groupId 冒充会触发 c=10001 参数类型错误: relationId
+                var poRel = JSONX.purchaseRelationId(po)
+                if poRel <= 0 {
+                    poRel = JSONX.int64Val(po["groupId"]).flatMap { $0 > 0 ? $0 : nil } ?? 0
+                }
+                if poId <= 0 || poRel <= 0 {
+                    soldOrderIds.insert(poId)
+                    onLog("跳过无效求购单 id=\(poId) rel=\(poRel)")
+                    continue
+                }
                 let myDid = holdings[0]
                 let body: [String: Any] = [
-                    "paymentPlatformCode": 30,
-                    "digitalCollectionId": myDid,
+                    "paymentPlatformCode": NSNumber(value: 30),
+                    "digitalCollectionId": NSNumber(value: myDid),
                     "consignPassword": cfg.consignPassword
                 ]
-                let deal = await client.postJson("/order-create-service/advance-orders/\(poId)/relation/\(poRel)/deal?uid=\(uid)", body: body)
+                let deal = await client.postJson(
+                    "/order-create-service/advance-orders/\(poId)/relation/\(poRel)/deal?uid=\(uid)",
+                    body: body
+                )
                 let dc = JSONX.code(deal)
                 let msg = JSONX.message(deal)
                 if dc == 0 {
@@ -146,6 +158,11 @@ final class SellEngine: @unchecked Sendable {
                     onLog("操作频繁,重新拉取"); break
                 } else if dc == 429 || dc == 403 {
                     onLog("卖出 \(dc) 限流，等2s"); try await Task.sleep(nanoseconds: 2_000_000_000); break
+                } else if msg.contains("relationId") || msg.contains("参数类型") {
+                    // 明确打出 id/rel，便于确认是否仍在用错 relation
+                    soldOrderIds.insert(poId)
+                    onLog("卖出失败 c=\(dc) \(msg.prefix(40)) id=\(poId) rel=\(poRel)")
+                    try await Task.sleep(nanoseconds: 800_000_000); break
                 } else {
                     onLog("卖出失败 c=\(dc) \(msg.prefix(40))")
                     try await Task.sleep(nanoseconds: 1_000_000_000); break

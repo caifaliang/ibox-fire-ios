@@ -111,8 +111,8 @@ enum PrecisionBrowse {
         if consignPassword.trimmingCharacters(in: .whitespaces).isEmpty { return (false, "请输入寄售密码") }
         let path = "/order-create-service/advance-orders/\(orderId)/relation/\(orderRelationId)/deal?uid=\(uid)"
         let body: [String: Any] = [
-            "paymentPlatformCode": 30,
-            "digitalCollectionId": digitalCollectionId,
+            "paymentPlatformCode": NSNumber(value: 30),
+            "digitalCollectionId": NSNumber(value: digitalCollectionId),
             "consignPassword": consignPassword,
         ]
         let data = await client(token, randomDevice: true).postJson(path, body: body)
@@ -129,9 +129,10 @@ enum PrecisionBrowse {
     private static func parseOrder(_ it: [String: Any]) -> PrecisionOrder? {
         let id = JSONX.int64Val(it["id"]) ?? 0
         guard id > 0 else { return nil }
-        let rel = JSONX.int64Val(it["orderRelationId"]).flatMap { $0 > 0 ? $0 : nil }
-            ?? JSONX.int64Val(it["groupId"]).flatMap { $0 > 0 ? $0 : nil }
-            ?? 0
+        var rel = JSONX.purchaseRelationId(it)
+        if rel <= 0 {
+            rel = JSONX.int64Val(it["groupId"]).flatMap { $0 > 0 ? $0 : nil } ?? 0
+        }
         return PrecisionOrder(
             id: id,
             orderRelationId: rel,

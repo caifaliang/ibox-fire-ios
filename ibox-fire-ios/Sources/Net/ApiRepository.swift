@@ -1506,10 +1506,38 @@ enum JSONX {
         if let s = v as? String { return Double(s) }
         return nil
     }
+    /// 解析业务 ID：优先十进制字符串，避免 JSON Double→Int64 精度丢失。
     static func int64Val(_ v: Any?) -> Int64? {
-        if let n = v as? NSNumber { return n.int64Value }
-        if let s = v as? String { return Int64(s) }
+        if v == nil || v is NSNull { return nil }
+        if let i = v as? Int64 { return i }
+        if let i = v as? Int { return Int64(i) }
+        if let i = v as? UInt64, i <= UInt64(Int64.max) { return Int64(i) }
+        if let s = v as? String {
+            let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            if t.isEmpty { return nil }
+            if let i = Int64(t) { return i }
+            if let d = Double(t), d == d.rounded(), d > 0, d <= Double(Int64.max) {
+                return Int64(d)
+            }
+            return nil
+        }
+        if let n = v as? NSNumber {
+            // 先走 stringValue（整型 NSNumber 保真）；Double 再兜底
+            let s = n.stringValue
+            if let i = Int64(s) { return i }
+            let d = n.doubleValue
+            if d == d.rounded(), d > 0, d <= Double(Int64.max) { return Int64(d) }
+            return n.int64Value
+        }
         return nil
+    }
+
+    /// 求购成交 relationId：官方字段别名；>0 才有效（勿用 groupId 冒充）。
+    static func purchaseRelationId(_ row: [String: Any]) -> Int64 {
+        for key in ["orderRelationId", "relationId", "relationID", "relation_id"] {
+            if let v = int64Val(row[key]), v > 0 { return v }
+        }
+        return 0
     }
     static func stringVal(_ v: Any?) -> String {
         if let s = v as? String { return s }

@@ -1916,6 +1916,8 @@ final class AppViewModel: ObservableObject {
         runner.start(kind: .sell, stop: { engine.requestStop() }, keepAlive: true) {
             do {
                 _ = try await engine.run()
+            } catch is CancellationError {
+                // 停止/超时取消，不刷 Swift.CancellationError 原文
             } catch {
                 await MainActor.run { [weak self] in
                     self?.appendLog(error.localizedDescription, type: "error", mode: .sell)

@@ -134,10 +134,75 @@ final class IboxClient: @unchecked Sendable {
 
     /// 对齐 Android：body 仍走 `encryptBody`；synth-go 仅头差异（3.0.13 + x-installation-id）。
     func postJsonThrowing(_ path: String, body: [String: Any]) async throws -> [String: Any] {
-        let data = try JSONSerialization.data(withJSONObject: body)
-        let plain = String(data: data, encoding: .utf8) ?? "{}"
+        // Int64 直接进 JSONSerialization 常非法/变 Double；统一 NSNumber，大 ID 用手写十进制。
+        let plain = Self.jsonPlain(body)
         let enc = try IboxCrypto.encryptBody(plain)
         return try await postRawThrowing(path, encryptedBody: enc)
+    }
+
+    /// 生成与 Android `JSONObject.toString()` 一致的 JSON：Int64 为整数字面量。
+    private static func jsonPlain(_ body: [String: Any]) -> String {
+        var norm: [String: Any] = [:]
+        for (k, v) in body {
+            norm[k] = normalizeJSONValue(v)
+        }
+        if JSONSerialization.isValidJSONObject(norm),
+           let data = try? JSONSerialization.data(withJSONObject: norm),
+           let s = String(data: data, encoding: .utf8) {
+            return s
+        }
+        // 兜底：逐字段拼（保证 digitalCollectionId 等为大整型字面量）
+        var parts: [String] = []
+        for (k, v) in body.sorted(by: { $0.key < $1.key }) {
+            parts.append("\"\(k)\":\(jsonLiteral(v))")
+        }
+        return "{" + parts.joined(separator: ",") + "}"
+    }
+
+    private static func normalizeJSONValue(_ v: Any) -> Any {
+        if let i = v as? Int64 { return NSNumber(value: i) }
+        if let i = v as? Int { return NSNumber(value: i) }
+        if let i = v as? UInt64 { return NSNumber(value: i) }
+        if let a = v as? [Any] { return a.map { normalizeJSONValue($0) } }
+        if let d = v as? [String: Any] {
+            var out: [String: Any] = [:]
+            for (k, x) in d { out[k] = normalizeJSONValue(x) }
+            return out
+        }
+        return v
+    }
+
+    private static func jsonLiteral(_ v: Any) -> String {
+        if v is NSNull { return "null" }
+        if let b = v as? Bool { return b ? "true" : "false" }
+        if let i = v as? Int64 { return String(i) }
+        if let i = v as? Int { return String(i) }
+        if let i = v as? UInt64 { return String(i) }
+        if let n = v as? NSNumber {
+            // 布尔 NSNumber 与整数区分
+            if CFGetTypeID(n) == CFBooleanGetTypeID() {
+                return n.boolValue ? "true" : "false"
+            }
+            let s = n.stringValue
+            if Int64(s) != nil || Double(s) != nil { return s }
+            return String(n.doubleValue)
+        }
+        if let s = v as? String {
+            let esc = s
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+                .replacingOccurrences(of: "\n", with: "\\n")
+                .replacingOccurrences(of: "\r", with: "\\r")
+            return "\"\(esc)\""
+        }
+        if let a = v as? [Any] {
+            return "[" + a.map { jsonLiteral($0) }.joined(separator: ",") + "]"
+        }
+        if let d = v as? [String: Any] {
+            let parts = d.keys.sorted().map { "\"\($0)\":\(jsonLiteral(d[$0]!))" }
+            return "{" + parts.joined(separator: ",") + "}"
+        }
+        return "null"
     }
 
     func postRaw(_ path: String, encryptedBody: String) async -> [String: Any] {

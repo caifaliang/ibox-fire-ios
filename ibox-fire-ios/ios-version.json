@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.14",
-  "build": "24",
-  "ipaUrl": "https://ai.iboxai.top/downloads/ibox-fire.ipa?v=24",
-  "notes": "发短信改走网站oh5-api通道（对齐网页），直连作回退",
+  "versionName": "1.0.15",
+  "build": "25",
+  "ipaUrl": "https://ai.iboxai.top/downloads/ibox-fire.ipa?v=25",
+  "notes": "修复卖求购 relationId/Int64 JSON 导致 c=10001",
   "force": false
 }
