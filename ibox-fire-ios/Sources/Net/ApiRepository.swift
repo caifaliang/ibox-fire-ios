@@ -274,7 +274,7 @@ final class ApiRepository {
         req.setValue(JwtUtil.bearer(platformToken), forHTTPHeaderField: "Authorization")
         let (data, resp) = try await siteSession().data(for: req)
         if (resp as? HTTPURLResponse)?.statusCode == 401 {
-            throw NSError(domain: "site", code: 401, userInfo: [NSLocalizedDescriptionKey: "登录已失效"])
+            throw NSError(domain: "site", code: 401, userInfo: [NSLocalizedDescriptionKey: JwtUtil.authExpiredTip])
         }
         let o = jsonObject(data)
         return SiteUser(
@@ -844,7 +844,7 @@ final class ApiRepository {
         req.timeoutInterval = 60
         let (data, resp) = try await siteSession(timeout: 60).data(for: req)
         if (resp as? HTTPURLResponse)?.statusCode == 401 {
-            throw NSError(domain: "nb", code: 401, userInfo: [NSLocalizedDescriptionKey: "网站会员已失效"])
+            throw NSError(domain: "nb", code: 401, userInfo: [NSLocalizedDescriptionKey: JwtUtil.authExpiredTip])
         }
         let o = jsonObject(data)
         guard o["status"] as? String == "ok", let token = o["token"] as? String, !token.isEmpty else {
@@ -939,9 +939,13 @@ final class ApiRepository {
 
     func verifyIboxToken(_ token: String) throws -> (token: String, uid: Int64) {
         let t = JwtUtil.normalize(token)
-        guard !t.isEmpty else { throw NSError(domain: "login", code: 1, userInfo: [NSLocalizedDescriptionKey: "Token 无效"]) }
+        guard !t.isEmpty, t.hasPrefix("eyJ") else {
+            throw NSError(domain: "login", code: 1, userInfo: [NSLocalizedDescriptionKey: "Token 无效（未识别到 JWT）"])
+        }
         guard let uid = JwtUtil.uid(t) else { throw NSError(domain: "login", code: 2, userInfo: [NSLocalizedDescriptionKey: "JWT 无 userId"]) }
-        if JwtUtil.isExpired(t) { throw NSError(domain: "login", code: 3, userInfo: [NSLocalizedDescriptionKey: "Token 已过期"]) }
+        if JwtUtil.isExpired(t) {
+            throw NSError(domain: "login", code: 3, userInfo: [NSLocalizedDescriptionKey: JwtUtil.authExpiredTip])
+        }
         return (t, uid)
     }
 

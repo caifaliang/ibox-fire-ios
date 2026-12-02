@@ -2,7 +2,54 @@ import Foundation
 import CryptoKit
 
 enum JwtUtil {
+    /// 鉴权失效统一文案（四端一致）
+    static let authExpiredTip = "token已失效，请重新登陆"
+
+    private static let jwtRegex = try! NSRegularExpression(
+        pattern: #"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"#
+    )
+
+    /// 从脏粘贴中截取第一条 JWT（Authorization / JSON / 杂讯前后均可）
+    static func extract(_ raw: String) -> String {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { return "" }
+        if text.hasPrefix("{"), text.contains("eyJ") {
+            if let data = text.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                let d = (obj["data"] as? [String: Any]) ?? obj
+                for k in ["accessToken", "access_token", "token"] {
+                    if let s = d[k] as? String, !s.isEmpty {
+                        let t = extract(s)
+                        if !t.isEmpty { return t }
+                    }
+                }
+            }
+        }
+        if let r = text.range(of: #"Authorization:\s*Bearer\s+(\S+)"#, options: [.regularExpression, .caseInsensitive]) {
+            let rest = String(text[r])
+            if let m = firstJwt(in: rest) { return m }
+        }
+        if let m = text.range(of: #"(?:^|[;\s])token=(eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)"#, options: .regularExpression) {
+            let s = String(text[m])
+            if let j = firstJwt(in: s) { return j }
+        }
+        var stripped = text
+        if stripped.lowercased().hasPrefix("bearer ") {
+            stripped = String(stripped.dropFirst(7))
+        }
+        return firstJwt(in: stripped) ?? ""
+    }
+
+    private static func firstJwt(in s: String) -> String? {
+        let range = NSRange(s.startIndex..<s.endIndex, in: s)
+        guard let m = jwtRegex.firstMatch(in: s, range: range),
+              let r = Range(m.range, in: s) else { return nil }
+        return String(s[r])
+    }
+
     static func normalize(_ token: String) -> String {
+        let extracted = extract(token)
+        if !extracted.isEmpty { return extracted }
         var t = token.trimmingCharacters(in: .whitespacesAndNewlines)
         if t.lowercased().hasPrefix("bearer ") {
             t = String(t.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -62,7 +109,8 @@ enum JwtUtil {
         if lower.contains("token") && (m.contains("过期") || m.contains("失效") || lower.contains("invalid") || lower.contains("expired")) {
             return true
         }
-        return m.contains("登录过期") || m.contains("重新登录") || m.contains("未登录") || m.contains("鉴权") || m.contains("认证失败")
+        return m.contains("登录过期") || m.contains("重新登录") || m.contains("重新登陆") || m.contains("未登录")
+            || m.contains("鉴权") || m.contains("认证失败") || m.contains(authExpiredTip)
     }
 }
 

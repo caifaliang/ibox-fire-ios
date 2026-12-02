@@ -26,7 +26,7 @@ final class BatchEngine: @unchecked Sendable {
 
     func run() async throws -> Int {
         if JwtUtil.isExpired(cfg.token) {
-            onLog("Token已过期(JWT)，请到「我的」重新登录")
+            onLog(JwtUtil.authExpiredTip)
             throw NSError(domain: "batch", code: 1, userInfo: [NSLocalizedDescriptionKey: "Token已过期"])
         }
         guard let uid = JwtUtil.uid(cfg.token) else { throw NSError(domain: "batch", code: 2, userInfo: [NSLocalizedDescriptionKey: "JWT 无 userId"]) }
@@ -133,7 +133,7 @@ final class BatchEngine: @unchecked Sendable {
                 success += 1
             } else if JwtUtil.isAuthFail(code: code, message: msg) && code != 403 {
                 await ConsignGate.shared.release(uid: uid)
-                onLog("Token失效(挂单 c=\(code) \(msg.prefix(40)))，请到「我的」重新登录")
+                onLog("\(JwtUtil.authExpiredTip) (挂单 c=\(code) \(msg.prefix(40)))")
                 return success
             } else if msg.contains("密码") {
                 await ConsignGate.shared.release(uid: uid)

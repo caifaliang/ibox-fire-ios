@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.16",
-  "build": "26",
-  "ipaUrl": "https://ai.iboxai.top/downloads/ibox-fire.ipa?v=26",
-  "notes": "登录默认自动发送验证；发码文案不再展示出口",
+  "versionName": "1.0.17",
+  "build": "27",
+  "ipaUrl": "https://ai.iboxai.top/downloads/ibox-fire.ipa?v=27",
+  "notes": "401 统一提示 token已失效；Token 粘贴自动截取 JWT",
   "force": false
 }

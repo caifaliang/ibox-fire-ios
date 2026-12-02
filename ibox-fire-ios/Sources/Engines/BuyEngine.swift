@@ -87,7 +87,7 @@ final class BuyEngine: @unchecked Sendable {
         func handleFatal(code: Int64, msg: String) async -> Bool {
             if code == -2 || code == -1 { return false }
             if code == 401 {
-                if msg.contains("HTTP 401") { onLog("HTTP 401，Token 可能失效"); return true }
+                if msg.contains("HTTP 401") { onLog(JwtUtil.authExpiredTip); return true }
                 consecBiz401 += 1
                 onLog("业务401 \(msg.prefix(50)) (#\(consecBiz401)/2)")
                 if consecBiz401 >= 2 { onLog("连续业务401，停止（换网络后再试）"); return true }
