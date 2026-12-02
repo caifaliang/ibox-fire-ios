@@ -217,7 +217,7 @@ struct CaptchaToken {
 }
 
 final class ApiRepository {
-    var siteBase: String = "https://ai.iboxai.top/api"
+    var siteBase: String = "https://m.iboxai.top/api"
 
     private func base() -> String { siteBase.trimmingCharacters(in: CharacterSet(charactersIn: "/")) }
 
@@ -877,15 +877,20 @@ final class ApiRepository {
         UserDefaults.standard.set(t, forKey: loginDeviceKey)
     }
 
-    func sendSmsAuto(phone: String) async throws {
+    func sendSmsAuto(phone: String, proxy: String = "", chain: String = "auto") async throws {
         let did = loginDeviceId()
-        let body = try JSONSerialization.data(withJSONObject: ["phone": phone, "proxy": "", "device_id": did])
+        let body = try JSONSerialization.data(withJSONObject: [
+            "phone": phone,
+            "proxy": proxy,
+            "device_id": did,
+            "chain": chain.isEmpty ? "auto" : chain,
+        ])
         var req = URLRequest(url: URL(string: "\(base())/snipe/send-sms-auto")!)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = body
-        req.timeoutInterval = 120
-        let (data, resp) = try await siteSession(timeout: 120).data(for: req)
+        req.timeoutInterval = 8
+        let (data, resp) = try await siteSession(timeout: 8).data(for: req)
         let o = jsonObject(data)
         let httpCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if httpCode >= 400 {

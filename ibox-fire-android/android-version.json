@@ -1,0 +1,7 @@
+{
+  "versionCode": 99,
+  "versionName": "0.2.97",
+  "apkUrl": "https://m.iboxai.top/downloads/ibox-fire.apk",
+  "force": false,
+  "notes": "登录默认自动发送验证；发码文案不再展示出口"
+}

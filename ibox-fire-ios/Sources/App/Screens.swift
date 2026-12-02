@@ -360,17 +360,34 @@ struct IboxLoginCard: View {
     var body: some View {
         Card {
             VStack(alignment: .leading, spacing: Space.m) {
-                SectionHeader(title: "登录 iBox", subtitle: "开火账号 · 本机极验")
-                Text("点击获取验证码后请完成本机极验弹层，再用本页发出的短信验证码登录。")
+                SectionHeader(title: "登录 iBox", subtitle: "开火账号")
+                Text("先选验证方式再获取短信；请用本页发出的验证码登录。")
+                    .font(Typo.caption)
+                    .foregroundStyle(Palette.textSecondary)
+                HStack(spacing: 8) {
+                    Button("本地验证") { vm.setSmsCaptchaMode("local") }
+                        .buttonStyle(SecondaryButtonStyle())
+                        .opacity(vm.smsCaptchaMode == "local" ? 1 : 0.55)
+                    Button("自动发送验证") { vm.setSmsCaptchaMode("auto") }
+                        .buttonStyle(SecondaryButtonStyle())
+                        .opacity(vm.smsCaptchaMode == "auto" ? 1 : 0.55)
+                }
+                Text(vm.smsCaptchaMode == "auto"
+                     ? "收不到短信时用：服务端自动过验证后发码"
+                     : "本机弹出极验，通过后再发短信")
                     .font(Typo.caption)
                     .foregroundStyle(Palette.textSecondary)
                 AppTextField(label: "手机号", text: $vm.iboxPhone, keyboard: .phonePad)
                 AppTextField(label: "验证码", text: $vm.iboxCode, keyboard: .numberPad, error: vm.iboxLoginError)
-                Button(vm.smsLoading ? "请完成验证…" : "获取验证码") { vm.requestSendSms() }
+                Button(
+                    vm.smsLoading
+                        ? (vm.smsCaptchaMode == "auto" ? "自动发送中…" : "请完成本地验证…")
+                        : "获取验证码"
+                ) { vm.requestSendSms() }
                     .buttonStyle(SecondaryButtonStyle())
                     .disabled(vm.smsLoading)
                 if vm.smsSent {
-                    Text("验证码已发送")
+                    Text(vm.smsCaptchaMode == "auto" ? "验证码已发送（自动）" : "验证码已发送")
                         .font(Typo.caption)
                         .foregroundStyle(Palette.success)
                 }

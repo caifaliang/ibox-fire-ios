@@ -1,7 +1,20 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch } from 'vue'
+import { ref, computed, defineAsyncComponent, onMounted, onUnmounted, onActivated, onDeactivated, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import api from '@/api'
+import { getTechPlatform, setTechPlatform, platformFromQuery } from '@/lib/techPlatform'
+import { getNewbeeToken, getNewbeeProfile, clearNewbeeSession, clearAllNewbeeSessions } from '@/views/newbee/session'
+import {
+  NB_SLOT_COUNT,
+  listNbSlotsForUi,
+  activateNbSlot,
+  firstEmptyNbSlotIndex,
+  getNbActiveIndex,
+  migrateNbLegacyIfNeeded,
+  renameNbSlot,
+} from '@/lib/newbeeAccountSlots'
+import { mirrorOpLog } from '@/lib/opLog'
 import LogPanel from '@/components/LogPanel.vue'
 import { visibleInterval } from '@/utils/visibleInterval'
 import { getIboxToken, clearIboxSession, clearAllIboxSlots, kickIboxSession, consumeIboxKickMsg } from '@/utils/iboxSession'
@@ -15,6 +28,7 @@ import {
   migrateLegacyIfNeeded,
   getActiveIndex,
   getActiveSlot,
+  renameSlot,
   SLOT_COUNT,
 } from '@/lib/iboxAccountSlots'
 import { EXE_URL, FIRE_APK_URL } from '@/constants/downloads'
@@ -30,6 +44,7 @@ import {
 import { runAnnounceLock } from '@/lib/localAnnounce'
 import {
   sendSmsLocal,
+  sendSmsAuto,
   loginSmsLocal,
   verifyTokenLocal,
   reportIboxPresence,
@@ -40,12 +55,137 @@ import {
   ensureFreshIboxToken,
   runIboxSessionHealthCheck,
 } from '@/lib/iboxLogin'
+import { prefetchGeetest4 } from '@/lib/geetest4Ui'
 import { parseIboxAuthPaste } from '@/lib/iboxAuthPaste'
+import { clearOfficialH5Prefs } from '@/lib/openOfficialH5'
+import { thumbUrl } from '@/lib/iboxThumb.js'
+import { makeDeviceId } from '@/lib/iboxIds.js'
 
 const store = useAppStore()
+const route = useRoute()
+const router = useRouter()
 
-/** 非 VIP：可浏览科技页 UI，不可真正操作 */
-const vipPreview = computed(() => !!store.user && !store.user.is_vip)
+/** 未登录 / 非 VIP：可浏览科技页 UI；真正操作仍走 requireVip（会弹登录或去开通） */
+const vipPreview = computed(() => !store.user?.is_vip)
+const guestBrowse = computed(() => !store.user)
+
+/** 科技平台：iBox | NewBee（对齐 APK TechHub） */
+const techPlatform = ref(getTechPlatform())
+const NewbeeTech = defineAsyncComponent(() => import('@/views/newbee/Tech.vue'))
+const nbProfile = ref(getNewbeeProfile())
+const nbAccountSlots = ref([])
+const nbAccountMenuOpen = ref(false)
+/** 依赖 nbProfile，避免 localStorage 无响应式导致上号后不刷新 */
+const nbLoggedIn = computed(() => !!String(nbProfile.value?.token || getNewbeeToken() || '').trim())
+const nbOccupiedCount = computed(() => nbAccountSlots.value.filter((s) => s.occupied).length)
+
+function refreshNbProfile() {
+  try {
+    migrateNbLegacyIfNeeded()
+    nbProfile.value = getNewbeeProfile()
+    nbAccountSlots.value = listNbSlotsForUi()
+  } catch {
+    nbProfile.value = { token: '', uid: 0, nickname: '', mobile: '' }
+    nbAccountSlots.value = []
+  }
+}
+
+function selectTechPlatform(plat) {
+  const next = setTechPlatform(plat)
+  techPlatform.value = next
+  if (next === 'newbee') refreshNbProfile()
+  const q = { ...route.query }
+  if (next === 'newbee') q.plat = 'newbee'
+  else delete q.plat
+  router.replace({ path: '/snipe', query: q }).catch(() => {})
+}
+
+/** 去 NewBee 登录页写指定槽（换号 / 空槽）；强制显示登录表 */
+function goNewbeeLogin(slotIndex = -1) {
+  setTechPlatform('newbee')
+  let target = Math.floor(Number(slotIndex))
+  if (!Number.isFinite(target) || target < 0) {
+    try {
+      migrateNbLegacyIfNeeded()
+      target = firstEmptyNbSlotIndex()
+    } catch {
+      target = -1
+    }
+  }
+  // 槽满未指定空槽：换号覆盖当前活跃槽（与 iBox「换号」一致）
+  if (target < 0) {
+    try {
+      target = getNbActiveIndex()
+    } catch {
+      target = 0
+    }
+  }
+  try {
+    sessionStorage.setItem('nbLoginReturnTech', '1')
+    sessionStorage.setItem('nbForceLogin', '1')
+    sessionStorage.setItem('nbLoginTargetSlot', String(Math.max(0, target)))
+  } catch {}
+  router.push('/newbee')
+}
+
+function onSelectNbSlot(index) {
+  const s = nbAccountSlots.value.find((x) => x.index === index)
+  if (!s) return
+  if (s.occupied) {
+    const r = activateNbSlot(index)
+    if (!r.ok) {
+      store.showToast?.(r.message || '切换失败', 'error')
+      return
+    }
+    refreshNbProfile()
+    store.showToast?.('已切换 NewBee 账号', 'success')
+    return
+  }
+  goNewbeeLogin(index)
+}
+
+function renameNbAccountSlot(index) {
+  const idx = index == null ? nbAccountSlots.value.find((x) => x.active)?.index : index
+  const s = nbAccountSlots.value.find((x) => x.index === idx)
+  if (!s?.occupied) return
+  const name = window.prompt('备注名（空=清除）', s.alias || '')
+  if (name == null) return
+  renameNbSlot(s.index, name)
+  refreshNbProfile()
+}
+
+function doNewbeeLogout() {
+  try {
+    clearNewbeeSession()
+  } catch {}
+  refreshNbProfile()
+  try {
+    mirrorOpLog('已退出 NewBee 当前账号', 'info', 'nb_logout', 'newbee')
+  } catch {}
+  store.showToast?.(nbLoggedIn.value ? '已退出并切到其它账号' : '已退出 NewBee', 'success')
+}
+
+function doNewbeeLogoutAll() {
+  try {
+    clearAllNewbeeSessions()
+  } catch {}
+  refreshNbProfile()
+  try {
+    mirrorOpLog('已退出全部 NewBee 账号', 'info', 'nb_logout_all', 'newbee')
+  } catch {}
+  store.showToast?.('已退出全部 NewBee', 'success')
+}
+
+watch(
+  () => [route.query.plat, route.query.platform],
+  () => {
+    const fromQ = platformFromQuery(route.query)
+    if (fromQ && fromQ !== techPlatform.value) {
+      techPlatform.value = setTechPlatform(fromQ)
+      if (fromQ === 'newbee') refreshNbProfile()
+    }
+  },
+)
 
 // === Shared login state ===
 const mode = ref('buy')
@@ -62,6 +202,15 @@ const loginErr = ref('')
 const loginProxyInput = ref(localStorage.getItem('snipeProxy') || '')
 const smsLoading = ref(false)
 const smsSent = ref(false)
+/** 最近一次是否走自动发码（成功提示用，不展示具体出口） */
+const smsAutoChain = ref('')
+/** 本机极验弹层 | 服务端自动过验证后发码；默认自动 */
+const smsCaptchaMode = ref(localStorage.getItem('ibox_sms_captcha_mode') === 'local' ? 'local' : 'auto')
+function setSmsCaptchaMode(mode) {
+  smsCaptchaMode.value = mode === 'auto' ? 'auto' : 'local'
+  smsAutoChain.value = ''
+  try { localStorage.setItem('ibox_sms_captcha_mode', smsCaptchaMode.value) } catch {}
+}
 
 /** 多账号槽 UI */
 const accountSlots = ref([])
@@ -69,6 +218,7 @@ const loginTargetSlot = ref(0)
 
 /** 已登录时点空槽：临时展开登录表单写该槽，不踢其它槽 */
 const addingAccount = ref(false)
+const accountMenuOpen = ref(false)
 
 function beginAddAccount(index) {
   loginTargetSlot.value = index
@@ -81,6 +231,7 @@ function beginAddAccount(index) {
   loginErr.value = ''
   showAdvanced.value = false
   addingAccount.value = true
+  warmGeetestIfLoginVisible()
 }
 
 function cancelAddAccount() {
@@ -231,6 +382,54 @@ function onSelectAccountSlot(index) {
   refreshTechAfterSlotSwitch()
 }
 
+/** 给槽位起备注名（大号/小号），存本地 alias */
+function renameAccountSlot(index) {
+  const slot = accountSlots.value.find((s) => s.index === index)
+  if (!slot?.occupied) return
+  const cur = String(slot.alias || '').trim()
+  const next = window.prompt('备注名（最多16字，留空恢复尾号/UID）', cur)
+  if (next == null) return
+  const r = renameSlot(index, next)
+  if (!r.ok) {
+    store.showToast(r.message || '改名失败', 'error', 2500)
+    return
+  }
+  refreshAccountSlots()
+  store.showToast(r.alias ? `已备注为「${r.alias}」` : '已清除备注', 'success', 2200)
+}
+
+function renameActiveAccountSlot() {
+  renameAccountSlot(getActiveIndex())
+}
+
+/** 手机长按槽位改名 */
+let _slotPressTimer = null
+function onSlotPressStart(index, occupied) {
+  if (!occupied) return
+  clearTimeout(_slotPressTimer)
+  _slotPressTimer = setTimeout(() => {
+    _slotPressTimer = null
+    renameAccountSlot(index)
+  }, 550)
+}
+function onSlotPressEnd() {
+  if (_slotPressTimer) {
+    clearTimeout(_slotPressTimer)
+    _slotPressTimer = null
+  }
+}
+
+function warmGeetestIfLoginVisible() {
+  if (vipPreview.value) return
+  if (swapOnlyMode.value && !addingAccount.value) {
+    try { prefetchGeetest4() } catch {}
+    return
+  }
+  if (!loggedIn.value || addingAccount.value) {
+    try { prefetchGeetest4() } catch {}
+  }
+}
+
 async function sendSms() {
   if (!store.requireVip()) return
   const ph = phoneInput.value.replace(/\s/g, '')
@@ -241,14 +440,18 @@ async function sendSms() {
   loginTargetSlot.value = target
   const did = ensureSlotDeviceId(target)
   setLoginDeviceId(did)
-  smsLoading.value = true; loginErr.value = ''; smsSent.value = false
+  smsLoading.value = true; loginErr.value = ''; smsSent.value = false; smsAutoChain.value = ''
   try {
-    await ensureProxy()
-    const data = await sendSmsLocal(api, ph, getProxy())
+    const proxy = (loginProxyInput.value || localStorage.getItem('snipeProxy') || '').trim()
+    const data =
+      smsCaptchaMode.value === 'auto'
+        ? await sendSmsAuto(api, ph, proxy, { deviceId: did, chain: 'auto' })
+        : await sendSmsLocal(api, ph, '', { deviceId: did })
     if (data.status === 'ok') {
       smsSent.value = true
       loginErr.value = ''
       if (data.device_id) setLoginDeviceId(data.device_id)
+      if (data.engine === 'auto-gee' && data.chain) smsAutoChain.value = String(data.chain)
     }
     else { loginErr.value = data.message || '发送失败，请重试' }
   } catch (e) { loginErr.value = e.message || '网络错误' }
@@ -258,7 +461,19 @@ async function sendSms() {
 // === Shared search ===
 const searchQ = ref('')
 const searchResults = ref([])
+const searchMode = ref('query') // 'query' | 'recent'
+const recentOffset = ref(0)
+const recentLoading = ref(false)
+const recentLoadingMore = ref(false)
+const recentHasMore = ref(false)
+const RECENT_PAGE = 20
+const FAST_INDEX_KEY = 'ibox_fast_index_v2'
+const FAST_INDEX_TTL_MS = 15 * 60 * 1000
+const fastIndex = ref([]) // {id,name,cover_url,consignment_status}[]
+const fastIndexReady = ref(false)
+let fastIndexPromise = null
 let searchTimer
+let searchSeq = 0
 
 // === Buy state ===
 const buyGid = ref(0)
@@ -810,7 +1025,7 @@ async function quantStop() {
   addLog(quantLogs, '量化出货已停止', 'error')
 }
 
-// === 公告锁定（月卡每日3次 / 年卡不限）===
+// === 公告锁定（日卡每日3 / 月卡每日6 / 年卡不限）===
 const announceOrderMode = ref(localStorage.getItem('announceOrderMode') || 'single')
 const announceMaxCount = ref(localStorage.getItem('announceMaxCount') || '1')
 const announceMaxPrice = ref(localStorage.getItem('announceMaxPrice') || '')
@@ -821,13 +1036,18 @@ let announceTimer = null
 let announceAbort = false
 let announceLocalRun = null
 const isYearVip = computed(() => !!(store.user?.is_admin || store.user?.is_year_vip))
-const isAnnounceVip = computed(() => !!(store.user?.is_admin || store.user?.is_year_vip || store.user?.is_month_vip || store.user?.is_vip))
+const isMonthVip = computed(() => !!(store.user?.is_month_vip && !isYearVip.value))
+const isAnnounceVip = computed(() => !!(store.user?.is_admin || store.user?.is_vip))
 const announceQuota = ref({ used: 0, limit: 3, remaining: 3, unlimited: false, open_now: true, open_hours: '09:00-23:59' })
+const announceTierHint = computed(() => {
+  if (isYearVip.value) return '年卡 · 公告锁不限次'
+  if (isMonthVip.value) return '月卡 · 公告锁每日 6 次'
+  return '日卡 · 公告锁每日 3 次'
+})
 const announceCanStart = computed(() => {
   if (announceRunning.value) return true
   if (!isAnnounceVip.value && !vipPreview.value) return false
   if (!announceQuota.value.unlimited && (announceQuota.value.remaining ?? 0) <= 0) return false
-  if (announceQuota.value.open_now === false) return false
   return true
 })
 
@@ -860,15 +1080,11 @@ async function announcePoll() {
 async function announceStart() {
   if (!store.requireVip()) return
   if (!isAnnounceVip.value) {
-    store.showToast('公告锁定仅月卡/年卡可用', 'warn')
+    store.showToast('公告锁定需开通会员', 'warn')
     return
   }
   if (!token.value) { loginErr.value = '请先登录 iBox'; return }
   await refreshAnnounceQuota()
-  if (announceQuota.value.open_now === false) {
-    addLog(announceLogs, `仅北京时间 ${announceQuota.value.open_hours || '09:00-23:59'} 可用`, 'error')
-    return
-  }
   if (!announceQuota.value.unlimited && (announceQuota.value.remaining ?? 0) <= 0) {
     addLog(announceLogs, `今日公告锁定次数已用完（每天限${announceQuota.value.limit}次）`, 'error')
     return
@@ -936,7 +1152,7 @@ async function announceStart() {
     maxSinglePrice: parseFloat(announceMaxPrice.value) || 0,
     maxCount: parseInt(announceMaxCount.value, 10) || 1,
     pollMs: 350,
-    durationS: 3600,
+    durationS: 0, // 不限时，手动停 / 开放时段结束
     s1SearchBase: '/api',
     api,
     platformToken: platform_token,
@@ -1360,6 +1576,38 @@ function clearSwapSlot(slot) {
   loginErr.value = ''
 }
 
+async function copyTextToClipboard(text) {
+  const t = String(text || '').trim()
+  if (!t) throw new Error('empty')
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(t)
+    return
+  }
+  const ta = document.createElement('textarea')
+  ta.value = t
+  ta.style.position = 'fixed'
+  ta.style.left = '-9999px'
+  document.body.appendChild(ta)
+  ta.select()
+  document.execCommand('copy')
+  document.body.removeChild(ta)
+}
+
+/** 复制当前登录号 access Token（不含 DEVICE-ID） */
+async function copyIboxToken() {
+  const tok = String(token.value || getIboxToken() || '').trim()
+  if (!tok) {
+    store.showToast?.('当前无 Token', 'warn')
+    return
+  }
+  try {
+    await copyTextToClipboard(tok)
+    store.showToast?.('Token 已复制', 'success', 2000)
+  } catch {
+    store.showToast?.('复制失败，请手动粘贴', 'error')
+  }
+}
+
 async function copySwapToken(slot) {
   const tok = ((slot === 'A' ? swapTokenA.value : swapTokenB.value) || '').trim()
   const label = slot === 'A' ? '大号' : '小号'
@@ -1368,18 +1616,7 @@ async function copySwapToken(slot) {
     return
   }
   try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(tok)
-    } else {
-      const ta = document.createElement('textarea')
-      ta.value = tok
-      ta.style.position = 'fixed'
-      ta.style.left = '-9999px'
-      document.body.appendChild(ta)
-      ta.select()
-      document.execCommand('copy')
-      document.body.removeChild(ta)
-    }
+    await copyTextToClipboard(tok)
     loginErr.value = ''
     addLog(swapLogs, label + ' Token 已复制', 'info')
   } catch {
@@ -1432,15 +1669,23 @@ async function sendSwapSms(slot) {
   if (slot === 'A') { swapSmsLoadingA.value = true; swapSmsSentA.value = false }
   else { swapSmsLoadingB.value = true; swapSmsSentB.value = false }
   loginErr.value = ''
-  await ensureProxy()
-  const trySend = async () => sendSmsLocal(api, phone, getProxy())
+  smsAutoChain.value = ''
+  const did = 'dev_' + Math.random().toString(16).slice(2) + Date.now().toString(16)
+  setLoginDeviceId(did)
+  const proxy = (loginProxyInput.value || localStorage.getItem('snipeProxy') || '').trim()
+  const trySend = async () =>
+    smsCaptchaMode.value === 'auto'
+      ? sendSmsAuto(api, phone, proxy, { deviceId: did, chain: 'auto' })
+      : sendSmsLocal(api, phone, '', { deviceId: did })
   try {
     let data = await trySend()
-    if (data?.status !== 'ok') {
+    if (data?.status !== 'ok' && data?.message !== '已取消验证') {
       await new Promise(r => setTimeout(r, 600))
       data = await trySend()
     }
     if (data?.status === 'ok') {
+      if (data.device_id) setLoginDeviceId(data.device_id)
+      if (data.engine === 'auto-gee' && data.chain) smsAutoChain.value = String(data.chain)
       if (slot === 'A') swapSmsSentA.value = true
       else swapSmsSentB.value = true
     } else {
@@ -1499,6 +1744,9 @@ function addLog(arr, msg, type = 'info') {
   const time = new Date().toLocaleTimeString('zh-CN', { hour12: false })
   arr.value.unshift({ time, msg, type })
   if (arr.value.length > 100) arr.value.pop()
+  try {
+    mirrorOpLog(msg, type, mode.value || 'snipe', techPlatform.value || 'ibox')
+  } catch {}
 }
 
 function formatTime(ts) {
@@ -1525,8 +1773,26 @@ function _decodeJWT(tok) {
 }
 
 onMounted(() => {
+  const fromQ = platformFromQuery(route.query)
+  if (fromQ) techPlatform.value = setTechPlatform(fromQ)
+  else techPlatform.value = getTechPlatform()
+  if (techPlatform.value === 'newbee') refreshNbProfile()
+
   restoreSwapTokens()
+  // 账号槽是 SoT：F5 后 App 可能先用旧 flutter.* 污染镜像，这里强制槽→镜像回写
+  try {
+    migrateLegacyIfNeeded()
+    const ai = getActiveIndex()
+    const occupied = listSlotsForUi().some((s) => s.occupied)
+    if (occupied) activateSlot(ai)
+  } catch {}
   refreshAccountSlots()
+  warmGeetestIfLoginVisible()
+  // 稍后再预热一次，躲开首屏抢带宽
+  setTimeout(warmGeetestIfLoginVisible, 800)
+  // 预热藏品内存索引：搜索 / 获取藏品 才能毫秒级
+  loadFastIndexFromCache()
+  setTimeout(() => { void ensureFastIndex() }, 200)
   // 有科技页主号 → 永远默认捡漏，清掉互刷专用残留标记
   // 无主号且显式互刷专用 → 才进互刷
   if (hasMainSnipeLogin()) {
@@ -1569,21 +1835,32 @@ onMounted(() => {
   const onAuthChanged = () => {
     refreshAccountSlots()
   }
+  const onNbAuthChanged = () => {
+    refreshNbProfile()
+  }
   window.__snipeOnKicked = onKicked
   window.__snipeOnSwitched = onSwitched
   window.__snipeOnAuthChanged = onAuthChanged
+  window.__snipeOnNbAuthChanged = onNbAuthChanged
   window.addEventListener('ibox-auth-kicked', onKicked)
   window.addEventListener('ibox-auth-switched', onSwitched)
   window.addEventListener('ibox-auth-changed', onAuthChanged)
+  window.addEventListener('newbee-auth-changed', onNbAuthChanged)
   const t = getIboxToken()
   if (t) {
     applyActiveIboxSession()
-    // 先续期再健康检查，避免并行时旧票 401 误踢；离开科技页则取消后续踢人
-    tryRefreshIboxSession().finally(() => {
+    // Token 粘贴（无 refresh）：F5 后勿被旧 flutter.refresh 诱去续期
+    // 有 refresh 才续期再健康检查
+    const afterFresh = () => {
       if (!snipePageActive) return
       if (!token.value && !getIboxToken()) return
       doHealthCheck()
-    })
+    }
+    if (getRefreshToken()) {
+      tryRefreshIboxSession().finally(afterFresh)
+    } else {
+      afterFresh()
+    }
   }
   // Restore proxy
   buyProxy.value = localStorage.getItem('snipeProxy') || ''
@@ -1656,6 +1933,7 @@ onUnmounted(() => {
     window.removeEventListener('ibox-auth-kicked', window.__snipeOnKicked)
     window.removeEventListener('ibox-auth-switched', window.__snipeOnSwitched)
     window.removeEventListener('ibox-auth-changed', window.__snipeOnAuthChanged)
+    window.removeEventListener('newbee-auth-changed', window.__snipeOnNbAuthChanged)
   } catch {}
 })
 
@@ -1686,7 +1964,8 @@ async function doLogin() {
       loginTargetSlot.value >= 0 ? loginTargetSlot.value : Math.max(0, firstEmptySlotIndex())
     const did = ensureSlotDeviceId(target)
     setLoginDeviceId(did)
-    const data = await loginSmsLocal(api, phoneInput.value, codeInput.value)
+    // 优先用发码 pin 的 deviceId；显式传入槽位 id 兜底
+    const data = await loginSmsLocal(api, phoneInput.value, codeInput.value, { deviceId: did })
     if (data.status === 'ok') {
       if (data.device_id) setLoginDeviceId(data.device_id)
       if (data.refresh_token) setRefreshToken(data.refresh_token)
@@ -1733,8 +2012,16 @@ async function tokenLogin() {
   const pasted = parseIboxAuthPaste(tokenInput.value)
   const t = (pasted.token || tokenInput.value.trim()).replace(/^Bearer\s+/i, '').trim()
   if (!t) { loginErr.value = '请粘贴 Token 或整段抓包头'; return }
-  if (pasted.device_id) setLoginDeviceId(pasted.device_id)
+  // 对齐 APK/IPA：有 DEVICE-ID 就用；没有则 token 派生 stable MD5（只贴 JWT 也能登）
+  const did =
+    pasted.device_id && pasted.device_id.length >= 8 ? pasted.device_id : makeDeviceId(t)
+  const hadPasteDid = !!(pasted.device_id && pasted.device_id.length >= 8)
+  setLoginDeviceId(did)
+  // 没贴 refresh 就清空旧号残留，避免开跑前拿错续期票
   if (pasted.refresh_token) setRefreshToken(pasted.refresh_token)
+  else setRefreshToken('')
+  // 清官方 H5 旧 flutter.*，否则 F5 时 syncOfficialH5 会把废票/废 refresh 盖回来
+  try { clearOfficialH5Prefs() } catch {}
   tokenInput.value = t
   loginLoading.value = true; loginErr.value = ''
   try {
@@ -1742,8 +2029,7 @@ async function tokenLogin() {
     if (data.status === 'ok') {
       const target =
         loginTargetSlot.value >= 0 ? loginTargetSlot.value : Math.max(0, firstEmptySlotIndex())
-      const rt = pasted.refresh_token || getRefreshToken() || ''
-      const did = pasted.device_id || getLoginDeviceId()
+      const rt = pasted.refresh_token || ''
       const up = upsertLoginToSlot(target, {
         token: t,
         refreshToken: rt,
@@ -1763,21 +2049,17 @@ async function tokenLogin() {
       try { localStorage.removeItem('snipeSwapOnly') } catch {}
       mode.value = 'buy'
       applyActiveIboxSession()
-      const ready = {
-        hasRefresh: !!rt,
-        hasDevice: !!did,
-      }
-      if (!ready.hasRefresh) {
-        loginErr.value = '已登录（易掉）：未解析到 refresh_token。请贴整段抓包或改用短信登录。'
-        store.showToast('缺续期票，槽已标「易掉」', 'warn', 4500)
-      } else if (!pasted.device_id) {
-        loginErr.value = '已登录并保存续期票，但未解析到 APP 的 DEVICE-ID：建议补贴，降低与 APP 互顶概率。'
+      if (!rt) {
+        loginErr.value = hadPasteDid
+          ? '已登录（易掉）：无 refresh。JWT 过期前可用；APP 换票后需重贴。'
+          : '已登录（易掉）：仅 Token，无 DEVICE-ID/refresh。JWT 过期前可用。'
+        store.showToast('Token 已写入', 'success', 3000)
       } else {
         loginErr.value = ''
         store.showToast(`Token 已写入槽 ${target + 1}`, 'success', 2500)
       }
       reportIboxPresence(api, token.value, 'ok', { force: true })
-      if (ready.hasRefresh) tryRefreshIboxSession()
+      if (rt) tryRefreshIboxSession()
     } else {
       loginErr.value = data.message || 'Token无效'
     }
@@ -1792,14 +2074,16 @@ async function tryRefreshIboxSession() {
   if (!loggedIn.value && !localStorage.getItem('snipeToken')) return
   try {
     // 提前 2 小时续期；无 refresh 时只检查，不误踢（留给验活接口）
-    const r = await ensureFreshIboxToken(api, { slackMs: 2 * 60 * 60 * 1000 })
+    const r = await ensureFreshIboxToken(api, { slackMs: 2 * 60 * 60 * 1000, timeoutMs: 8000 })
     if (!snipePageActive) return
     if (r.status === 'ok' && r.refreshed && r.token) {
       token.value = r.token
       reportIboxPresence(api, r.token, 'ok', { force: true })
     } else if (r.auth_expired) {
-      // 仅科技页前台才因续期失败清票；在爬仓页后台跑定时器不得劝退
+      // 仅 access JWT 也过期才踢；废 refresh + 仍有效 Token 不踢
       kickIboxSession(r.message || 'Token已过期，请重新登录')
+    } else if (r.warn === 'refresh_dead' || r.warn === 'refresh_failed') {
+      // Token 粘贴模式：静默用到过期，不弹红字吓人
     } else if (r.warn === 'no_refresh' && r.left_ms != null && r.left_ms < 10 * 60 * 1000) {
       store.showToast('Token 即将过期且无续期票，请重新抓包或改短信登录', 'warn', 4000)
     }
@@ -1813,6 +2097,12 @@ onDeactivated(() => {
 
 onActivated(() => {
   snipePageActive = true
+  techPlatform.value = getTechPlatform()
+  if (techPlatform.value === 'newbee' || platformFromQuery(route.query) === 'newbee') {
+    const fromQ = platformFromQuery(route.query)
+    if (fromQ) techPlatform.value = setTechPlatform(fromQ)
+    refreshNbProfile()
+  }
   try {
     const kickMsg = consumeIboxKickMsg()
     if (kickMsg) {
@@ -1859,16 +2149,198 @@ function removeAccountSlot(index) {
   applyActiveIboxSession()
 }
 
-// === Search ===
-function doSearch() {
-  if (!searchQ.value) { searchResults.value = []; return }
-  clearTimeout(searchTimer)
-  searchTimer = setTimeout(async () => {
+// === Search (内存索引秒开；官方仅后台补) ===
+function _normFastItems(rawItems) {
+  const out = []
+  for (const row of rawItems || []) {
+    if (!Array.isArray(row) || row.length < 2) continue
+    const id = Number(row[0]) || 0
+    const name = String(row[1] || '').trim()
+    if (!id || !name) continue
+    out.push({
+      id,
+      name,
+      cover_url: String(row[2] || ''),
+      consignment_status: Number(row[3]) || 0,
+      issue_num: 0,
+      volume: 0,
+      floor_price: 0,
+      source: 'local',
+    })
+  }
+  return out
+}
+
+function loadFastIndexFromCache() {
+  try {
+    const raw = sessionStorage.getItem(FAST_INDEX_KEY)
+    if (!raw) return false
+    const o = JSON.parse(raw)
+    if (!o?.ts || Date.now() - o.ts > FAST_INDEX_TTL_MS) return false
+    const items = _normFastItems(o.items)
+    if (!items.length) return false
+    fastIndex.value = items
+    fastIndexReady.value = true
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function ensureFastIndex({ force = false } = {}) {
+  if (!force && fastIndexReady.value && fastIndex.value.length) return fastIndex.value
+  if (!force) loadFastIndexFromCache()
+  if (!force && fastIndexReady.value && fastIndex.value.length) {
+    // 后台静默刷新
+    if (!fastIndexPromise) {
+      fastIndexPromise = (async () => {
+        try {
+          const r = await api.get('/collections/fast-index', { timeout: 20000 })
+          const items = _normFastItems(r.data?.items)
+          if (items.length) {
+            fastIndex.value = items
+            fastIndexReady.value = true
+            try {
+              sessionStorage.setItem(FAST_INDEX_KEY, JSON.stringify({ ts: Date.now(), items: r.data.items }))
+            } catch {}
+          }
+        } catch {}
+        finally { fastIndexPromise = null }
+      })()
+    }
+    return fastIndex.value
+  }
+  if (fastIndexPromise) return fastIndexPromise
+  fastIndexPromise = (async () => {
     try {
-      const r = await api.get('/collections/search', { params: { q: searchQ.value } })
-      searchResults.value = (r.data || []).filter(x => x.id > 0)
+      const r = await api.get('/collections/fast-index', { timeout: 20000 })
+      const items = _normFastItems(r.data?.items)
+      fastIndex.value = items
+      fastIndexReady.value = !!items.length
+      try {
+        sessionStorage.setItem(FAST_INDEX_KEY, JSON.stringify({ ts: Date.now(), items: r.data.items }))
+      } catch {}
+      return items
+    } catch {
+      return fastIndex.value
+    } finally {
+      fastIndexPromise = null
+    }
+  })()
+  return fastIndexPromise
+}
+
+function localFilterByName(q, limit = 30) {
+  const needle = String(q || '').trim()
+  if (!needle) return []
+  const lower = needle.toLowerCase()
+  const prefix = []
+  const mid = []
+  for (const it of fastIndex.value) {
+    const nm = it.name || ''
+    if (nm.startsWith(needle) || nm.toLowerCase().startsWith(lower)) prefix.push(it)
+    else if (nm.includes(needle) || nm.toLowerCase().includes(lower)) mid.push(it)
+  }
+  const rank = (a, b) => (b.consignment_status - a.consignment_status) || (b.id - a.id)
+  prefix.sort(rank)
+  mid.sort(rank)
+  return prefix.concat(mid).slice(0, limit)
+}
+
+function localRecentPage(offset = 0, limit = RECENT_PAGE) {
+  const listed = fastIndex.value.filter((x) => x.consignment_status === 1)
+  // fast-index 已按 id desc
+  return listed.slice(offset, offset + limit)
+}
+
+function doSearch() {
+  searchMode.value = 'query'
+  recentHasMore.value = false
+  const q = String(searchQ.value || '').trim()
+  if (!q) { searchResults.value = []; return }
+  clearTimeout(searchTimer)
+  const seq = ++searchSeq
+  // 索引已热：同步过滤，不等网络
+  if (fastIndexReady.value && fastIndex.value.length) {
+    searchResults.value = localFilterByName(q)
+    // 后台可选 enrich（不挡 UI）；冷门词才打 live
+    if (searchResults.value.length < 3) {
+      searchTimer = setTimeout(async () => {
+        if (seq !== searchSeq || searchMode.value !== 'query') return
+        try {
+          const r = await api.get('/collections/search', { params: { q, live: 1 }, timeout: 20000 })
+          if (seq !== searchSeq || String(searchQ.value || '').trim() !== q) return
+          const rows = (r.data || []).filter((x) => x.id > 0)
+          if (rows.length) searchResults.value = rows
+        } catch {}
+      }, 300)
+    }
+    return
+  }
+  // 索引未就绪：短防抖 + 本地 API（live=0）
+  searchTimer = setTimeout(async () => {
+    if (seq !== searchSeq) return
+    try {
+      void ensureFastIndex()
+      const r = await api.get('/collections/search', { params: { q, live: 0 }, timeout: 10000 })
+      if (seq !== searchSeq || String(searchQ.value || '').trim() !== q) return
+      searchResults.value = (r.data || []).filter((x) => x.id > 0)
     } catch {}
-  }, 200)
+  }, 120)
+}
+
+async function fetchRecentListed({ reset = true } = {}) {
+  if (reset) {
+    if (recentLoading.value) return
+    recentLoading.value = true
+    searchMode.value = 'recent'
+    searchQ.value = ''
+    recentOffset.value = 0
+    searchResults.value = []
+  } else {
+    if (recentLoadingMore.value || !recentHasMore.value) return
+    recentLoadingMore.value = true
+  }
+  try {
+    await ensureFastIndex()
+    const offset = reset ? 0 : recentOffset.value
+    let rows = localRecentPage(offset, RECENT_PAGE)
+    if (!rows.length && reset) {
+      // 索引空时退回 API
+      const r = await api.get('/collections/recent', {
+        params: { offset: 0, limit: RECENT_PAGE, refresh: 0 },
+        timeout: 10000,
+      })
+      rows = (r.data || []).filter((x) => x.id > 0)
+    }
+    if (reset) searchResults.value = rows
+    else searchResults.value = [...searchResults.value, ...rows]
+    recentOffset.value = offset + rows.length
+    recentHasMore.value = rows.length >= RECENT_PAGE
+  } catch {
+    if (reset) searchResults.value = []
+    recentHasMore.value = false
+  } finally {
+    recentLoading.value = false
+    recentLoadingMore.value = false
+  }
+}
+
+async function onFetchRecentClick() {
+  // 先读缓存/内存，点一下就该出
+  loadFastIndexFromCache()
+  if (fastIndexReady.value && fastIndex.value.length) {
+    searchMode.value = 'recent'
+    searchQ.value = ''
+    const rows = localRecentPage(0, RECENT_PAGE)
+    searchResults.value = rows
+    recentOffset.value = rows.length
+    recentHasMore.value = rows.length >= RECENT_PAGE
+    recentLoading.value = false
+    void ensureFastIndex() // 后台刷新索引
+    return
+  }
+  await fetchRecentListed({ reset: true })
 }
 
 function selectColl(r) {
@@ -1894,7 +2366,10 @@ function selectColl(r) {
     quantFetchFloor({ silent: false })
   }
   else { buyGid.value = r.id; buyCname.value = r.name }
-  searchQ.value = ''; searchResults.value = []
+  searchQ.value = ''
+  searchResults.value = []
+  searchMode.value = 'query'
+  recentHasMore.value = false
 }
 
 // ========== BUY ==========
@@ -1916,7 +2391,11 @@ async function buyStop() {
 
 async function buyStart() {
   if (!store.requireVip()) return
-  if (!token.value) { loginErr.value = '请先登录'; return }
+  // 开跑前强制从槽位/存储回填，避免 UI 显示已登录但 token ref 已空 → 批购无 Authorization → 401
+  applyActiveIboxSession({ skipTimers: true })
+  const accessTok = (token.value || getIboxToken() || '').trim()
+  if (!accessTok) { loginErr.value = '请先登录'; return }
+  token.value = accessTok
   clearErrors()
   if (!buyGid.value) { markError('buySearch'); loginErr.value = '请搜索选择藏品'; return }
   if (!buyPrice.value) { markError('buyPrice'); loginErr.value = '请输入目标价'; return }
@@ -1956,11 +2435,11 @@ async function buyStart() {
   localStorage.removeItem('snipeTaskId')
 
   const modeName = (buyModes.find(m => m.key === buyMode.value) || {}).label || buyMode.value
-  addLog(buyLogs, '捡漏启动[' + modeName + '/同域反代], 目标≤¥' + (buyPrice.value || '?') + ' x' + buyQty.value, 'buy')
+  addLog(buyLogs, '捡漏启动[' + modeName + '/本机直连], 目标≤¥' + (buyPrice.value || '?') + ' x' + buyQty.value, 'buy')
 
   const pushLog = (msg, type = 'info') => addLog(buyLogs, msg, type)
   buyLocalRun = runBuyLoop({
-    token: token.value,
+    token: accessTok,
     groupId: buyGid.value,
     targetPrice: parseFloat(buyPrice.value) || 0,
     quantity: parseInt(buyQty.value) || 1,
@@ -1984,6 +2463,21 @@ async function buyStart() {
       } catch {}
     },
     onAuthExpired: (reason) => {
+      // 仅当业务侧确认 access 已死后才踢；JWT 未过期时保留票
+      try {
+        const exp = (() => {
+          const t = localStorage.getItem('snipeToken') || ''
+          const p = t.split('.')[1]
+          if (!p) return 0
+          let b64 = p.replace(/-/g, '+').replace(/_/g, '/')
+          while (b64.length % 4) b64 += '='
+          return (JSON.parse(atob(b64)).exp || 0) * 1000
+        })()
+        if (exp && exp - Date.now() > 60 * 1000) {
+          store.showToast('接口鉴权失败，Token 未过期可重试或换票', 'warn', 3500)
+          return
+        }
+      } catch {}
       kickIboxSession(reason || '登录已失效，请重新登录')
     },
   }).finally(() => {
@@ -3196,26 +3690,66 @@ function precisionNextPage() { if (precisionOrdersPage.value * 20 < precisionOrd
 </script>
 
 <template>
-  <div class="mx-auto max-w-[640px] pb-12">
-    <!-- 未登录网站 -->
-    <div v-if="!store.user" class="flex flex-col items-center justify-center py-20 px-4">
-      <p class="text-sm text-slate-500 mb-6">请先登录本站账号</p>
-      <button @click="store.showLogin = true" class="inline-flex h-10 items-center justify-center rounded-xl bg-zinc-900 px-6 text-sm font-semibold text-white transition-colors hover:bg-zinc-800">登录 / 注册</button>
-    </div>
-
-    <template v-else>
+  <div class="snipe-desk w-full pb-12">
     <div v-if="vipPreview"
-      class="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-amber-100 bg-amber-50 px-4 py-3">
-      <div class="min-w-0 text-[13px] text-amber-800">预览模式 · 可浏览全部功能，开通 VIP 后才能操作</div>
-      <button type="button" @click="$router.push('/profile')"
-        class="shrink-0 rounded-lg bg-zinc-900 px-3 py-1.5 text-[12px] font-medium text-white">去开通</button>
+      class="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-[#E8EBEE] bg-[#F1F3F5] px-4 py-3">
+      <div class="min-w-0 text-[13px] text-[#5B616E]">
+        {{ guestBrowse
+          ? '预览模式 · 可浏览全部功能，登录并开通 VIP 后才能操作'
+          : '预览模式 · 可浏览全部功能，开通 VIP 后才能操作' }}
+      </div>
+      <button
+        type="button"
+        class="shrink-0 rounded-lg bg-zinc-900 px-3 py-1.5 text-[12px] font-medium text-white"
+        @click="guestBrowse ? (store.showLogin = true) : $router.push('/profile')"
+      >{{ guestBrowse ? '登录' : '去开通' }}</button>
     </div>
 
+    <!-- 平台切换：对齐 APK TechHub iBox | NewBee -->
+    <div class="desk-gap">
+      <div class="grid grid-cols-2 rounded-xl bg-slate-100 p-1">
+        <button
+          type="button"
+          class="rounded-lg py-2.5 text-[13px] font-semibold transition-colors"
+          :class="techPlatform === 'ibox' ? 'bg-zinc-900 text-white shadow-sm' : 'text-slate-500 hover:text-slate-800'"
+          @click="selectTechPlatform('ibox')"
+        >iBox</button>
+        <button
+          type="button"
+          class="rounded-lg py-2.5 text-[13px] font-semibold transition-colors"
+          :class="techPlatform === 'newbee' ? 'bg-zinc-900 text-white shadow-sm' : 'text-slate-500 hover:text-slate-800'"
+          @click="selectTechPlatform('newbee')"
+        >NewBee</button>
+      </div>
+    </div>
+
+    <template v-if="techPlatform === 'ibox'">
     <!-- 账号槽条 -->
-    <div v-if="!vipPreview && !swapOnlyMode" class="mb-4">
+    <div v-if="!vipPreview && !swapOnlyMode" class="desk-gap">
       <div class="mb-2 flex items-center justify-between gap-2">
-        <span class="text-xs font-semibold text-slate-600">iBox 账号（最多 {{ SLOT_COUNT }}）</span>
-        <span class="text-[11px] text-slate-400">短信登录可长期续期 · 勿与官方 App 共票</span>
+        <span class="text-[12px] font-semibold text-slate-700">iBox 账号 · {{ SLOT_COUNT }}</span>
+        <div class="relative flex items-center gap-2">
+          <span class="hidden text-[10px] text-slate-400 sm:inline">短信可续期 · 勿共票</span>
+          <button
+            v-if="loggedIn"
+            type="button"
+            class="desk-ghost px-2.5"
+            aria-label="账号操作"
+            @click="accountMenuOpen = !accountMenuOpen"
+          >···</button>
+          <div
+            v-if="loggedIn && accountMenuOpen"
+            class="absolute right-0 top-8 z-30 min-w-[132px] overflow-hidden rounded-[12px] bg-[#FFFFFF] py-1 shadow-lg"
+            style="box-shadow: 0 0 0 1px #E8EBEE, 0 8px 24px rgba(17,24,39,0.08)"
+          >
+            <button type="button" class="block w-full px-3.5 py-2 text-left text-[12px] text-slate-700 hover:bg-slate-50"
+              @click="accountMenuOpen=false; renameActiveAccountSlot()">改名</button>
+            <button type="button" class="block w-full px-3.5 py-2 text-left text-[12px] text-slate-700 hover:bg-slate-50"
+              @click="accountMenuOpen=false; doLogout()">退出当前</button>
+            <button type="button" class="block w-full px-3.5 py-2 text-left text-[12px] text-red-600 hover:bg-red-50"
+              @click="accountMenuOpen=false; doLogoutAll()">退出全部</button>
+          </div>
+        </div>
       </div>
       <div class="grid grid-cols-5 gap-1.5">
         <button
@@ -3223,33 +3757,32 @@ function precisionNextPage() { if (precisionOrdersPage.value * 20 < precisionOrd
           :key="s.index"
           type="button"
           @click="onSelectAccountSlot(s.index)"
-          class="relative rounded-xl px-1.5 py-2 text-center text-[11px] transition-colors"
+          @contextmenu.prevent="s.occupied && renameAccountSlot(s.index)"
+          @touchstart.passive="onSlotPressStart(s.index, s.occupied)"
+          @touchend="onSlotPressEnd"
+          @touchcancel="onSlotPressEnd"
+          class="relative rounded-[12px] px-1 py-2 text-center text-[11px] transition-all"
           :class="s.active && s.occupied
-            ? 'bg-zinc-900 text-white shadow-sm'
+            ? 'bg-zinc-900 text-[#F7F7F5]'
             : s.occupied
-              ? 'bg-white text-slate-800 ring-1 ring-black/[0.06] hover:bg-slate-50'
+              ? 'desk-panel text-slate-800'
               : loginTargetSlot === s.index && (addingAccount || !loggedIn)
-                ? 'border border-dashed border-blue-400 bg-blue-50 text-blue-700'
-                : 'border border-dashed border-slate-200 bg-slate-50 text-slate-400 hover:border-slate-300'"
+                ? 'border border-dashed border-[#0A0B0D]/35 bg-[#F1F3F5] text-slate-800'
+                : 'border border-dashed border-slate-200/90 bg-transparent text-slate-400'"
+          :title="s.occupied ? '右键/长按可改备注名' : '空槽'"
         >
-          <div class="truncate font-medium">{{ s.occupied ? s.label : ('+' + (s.index + 1)) }}</div>
-          <div v-if="s.occupied" class="mt-0.5 truncate text-[9px] font-semibold leading-tight"
+          <div class="truncate font-semibold tracking-wide">{{ s.occupied ? s.label : ('+' + (s.index + 1)) }}</div>
+          <div v-if="s.occupied" class="mt-0.5 truncate text-[9px] font-medium leading-tight"
             :class="s.active
-              ? 'text-white/85'
+              ? 'text-[#F7F7F5]/70'
               : s.fragile
-                ? 'text-amber-600'
-                : (s.methodLabel === '短信' ? 'text-emerald-600' : 'text-slate-500')">
+                ? 'text-amber-700'
+                : (s.methodLabel === '短信' ? 'text-emerald-700' : 'text-slate-500')">
             <span>{{ s.methodLabel || 'Token' }}</span>
             <span v-if="s.fragile"> · 易掉</span>
             <span v-else-if="s.active"> · 当前</span>
           </div>
         </button>
-      </div>
-      <div v-if="loggedIn" class="mt-2 flex flex-wrap gap-2">
-        <button type="button" @click="doLogout"
-          class="rounded-full border border-slate-200 px-2.5 py-1 text-[11px] text-slate-600 hover:border-red-300 hover:text-red-600">退出当前</button>
-        <button type="button" @click="doLogoutAll"
-          class="rounded-full border border-slate-200 px-2.5 py-1 text-[11px] text-slate-600 hover:border-red-300 hover:text-red-600">退出全部</button>
       </div>
     </div>
 
@@ -3261,20 +3794,37 @@ function precisionNextPage() { if (precisionOrdersPage.value * 20 < precisionOrd
       </div>
       <div class="text-center">
         <h2 class="text-xl font-semibold text-slate-900 mb-1">登录 iBox</h2>
-        <p class="text-sm text-slate-500">手机号登录 · 短信/登录本机直连（极验仍走站点）</p>
+        <p class="text-sm text-slate-500">手机号登录 · 先选验证方式再获取短信</p>
       </div>
-      <div class="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-[13px] leading-relaxed text-amber-900">
+      <div class="rounded-xl border border-[#E8EBEE] bg-[#F1F3F5] px-3.5 py-3 text-[13px] leading-relaxed text-[#5B616E]">
         <p class="font-semibold">重要提醒</p>
-        <p class="mt-1">必须点击本页的「获取验证码」，用<strong>网站内发出的短信验证码</strong>登录；不要用官方 App / 其他渠道收到的验证码，否则会登录失败。</p>
+        <p class="mt-1">请用<strong>本页发出的短信验证码</strong>登录；不要用官方 App / 其他渠道的验证码。</p>
       </div>
+      <div class="flex gap-2">
+        <button type="button" @click="setSmsCaptchaMode('local')"
+          :class="['flex-1 h-10 rounded-xl text-sm font-medium border transition-colors', smsCaptchaMode==='local' ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-600']">
+          本地验证
+        </button>
+        <button type="button" @click="setSmsCaptchaMode('auto')"
+          :class="['flex-1 h-10 rounded-xl text-sm font-medium border transition-colors', smsCaptchaMode==='auto' ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-600']">
+          自动发送验证
+        </button>
+      </div>
+      <p class="text-center text-[11px] text-slate-400">
+        {{ smsCaptchaMode==='auto'
+          ? '收不到短信时用：服务端自动过验证后发码'
+          : '本机弹出极验，通过后再发短信' }}
+      </p>
       <div class="flex gap-3">
-        <input v-model="phoneInput" placeholder="手机号" @input="smsSent=false" class="h-12 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-base outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-50 flex-1" />
-        <input v-model="codeInput" placeholder="本站验证码" class="h-12 w-28 rounded-xl border border-slate-200 bg-slate-50 px-3 text-base outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-50" />
+        <input v-model="phoneInput" placeholder="手机号" @input="smsSent=false" @focus="warmGeetestIfLoginVisible" class="h-12 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-base outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-50 flex-1" />
+        <input v-model="codeInput" placeholder="短信验证码" class="h-12 w-28 rounded-xl border border-slate-200 bg-slate-50 px-3 text-base outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-50" />
       </div>
-      <div v-if="smsSent" class="text-sm text-green-600 text-center">本站验证码已发送，请查收短信后填写</div>
+      <div v-if="smsSent" class="text-sm text-green-600 text-center">
+        验证码已发送{{ smsAutoChain ? '（自动）' : '' }}，请查收后填写
+      </div>
       <div v-else class="w-full">
         <button @click="sendSms" :disabled="smsLoading" class="flex h-11 w-full items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-sm font-medium text-blue-600 transition-colors hover:bg-slate-100 disabled:text-slate-400">
-          {{ smsLoading ? '极验+本机发送中…' : '获取验证码（必须用本站）' }}
+          {{ smsLoading ? (smsCaptchaMode==='auto' ? '自动发送中…' : '请完成本地验证…') : '获取验证码' }}
         </button>
       </div>
       <p v-if="loginErr" class="text-sm text-red-600 text-center">{{ loginErr }}</p>
@@ -3291,13 +3841,15 @@ function precisionNextPage() { if (precisionOrdersPage.value * 20 < precisionOrd
       </div>
       <div v-if="showAdvanced" class="space-y-3">
         <p class="text-[11px] leading-relaxed text-slate-500">
-          持久登录请粘贴<strong class="text-slate-700">整段请求头</strong>（含
-          <code class="text-[10px]">Authorization</code>、
-          <code class="text-[10px]">DEVICE-ID</code>、
-          <code class="text-[10px]">refreshToken</code>）。
-          只贴 JWT 会在过期或 APP 换票后被踢。更稳请用上方短信登录。
+          粘贴
+          <code class="text-[10px]">Token / Authorization</code>
+          即可（对齐 APK/IPA）。有
+          <code class="text-[10px]">DEVICE-ID</code>
+          /
+          <code class="text-[10px]">refreshToken</code>
+          更好，可续期更稳。
         </p>
-        <textarea v-model="tokenInput" rows="4" placeholder="Authorization: Bearer eyJ...&#10;DEVICE-ID: dev_xxxx&#10;或 JSON：accessToken + refreshToken + deviceId"
+        <textarea v-model="tokenInput" rows="5" placeholder="eyJ... 或 Authorization: Bearer eyJ...&#10;（可选）DEVICE-ID: ...&#10;（可选）Cookie: refreshToken=..."
           class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-50" />
         <button @click="tokenLogin" class="flex h-10 w-full items-center justify-center rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-900 transition-colors hover:bg-slate-50">验证 Token</button>
       </div>
@@ -3305,89 +3857,116 @@ function precisionNextPage() { if (precisionOrdersPage.value * 20 < precisionOrd
 
     <!-- ═══ Main content ═══ -->
     <div v-if="(loggedIn && !addingAccount) || vipPreview || (swapOnlyMode && !addingAccount)">
-      <!-- Header -->
-      <div class="flex flex-wrap items-center gap-2 pt-2 pb-6">
+      <!-- 状态条：一行搞定 -->
+      <div class="desk-status desk-gap">
         <template v-if="swapOnlyMode && !loggedIn">
-          <span class="h-2 w-2 rounded-full bg-blue-500 shrink-0"></span>
-          <span class="text-sm font-medium text-slate-700">互刷模式</span>
-          <span class="text-xs text-slate-400">不登主号，大小号分开登录</span>
-          <button type="button" @click="exitSwapOnly"
-            class="ml-auto rounded-full border border-slate-200 px-3 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-50">
-            返回登录
-          </button>
+          <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-[#0A0B0D]"></span>
+          <span class="text-[13px] font-medium text-slate-800">互刷模式</span>
+          <span class="text-[11px] text-slate-400">大小号分开登录</span>
+          <button type="button" @click="exitSwapOnly" class="desk-ghost ml-auto">返回</button>
         </template>
         <template v-else-if="vipPreview">
-          <span class="h-2 w-2 rounded-full bg-amber-400 shrink-0"></span>
-          <span class="text-sm font-medium text-slate-700">功能预览</span>
-          <span class="text-xs text-slate-400">开通 VIP 后可登录使用</span>
+          <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-[#0A0B0D]"></span>
+          <span class="text-[13px] font-medium text-slate-800">功能预览</span>
+          <span class="text-[11px] text-slate-400">开通 VIP 后可操作</span>
         </template>
         <template v-else>
-        <span class="h-2 w-2 rounded-full bg-green-500 shrink-0"></span>
-        <span class="text-sm text-slate-500">UID <span class="font-semibold text-slate-900">{{ uid }}</span></span>
-        <button @click="doHealthCheck" :disabled="checkingHealth"
-          class="rounded-full border px-3 py-1 text-xs font-semibold transition-colors"
-          :class="accountHealth === 'ok' ? 'border-green-300 bg-green-50 text-green-700' :
-                   accountHealth === 'expired' ? 'animate-pulse border-red-400 bg-red-100 text-red-600' :
-                   accountHealth === 'blocked' ? 'border-blue-300 bg-blue-50 text-blue-600' :
-                   accountHealth === 'error' ? 'border-red-300 bg-red-50 text-red-600' :
-                   'border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100'">
-          {{ checkingHealth ? '检测中...' :
-             accountHealth === 'ok' ? '账号有效' :
-             accountHealth === 'expired' ? '⚠ TOKEN已过期 请重新登录' :
-             accountHealth === 'blocked' ? 'IP被封' :
-             accountHealth === 'error' ? '异常' :
-             '点击账号验活' }}
-        </button>
-        <button @click="stopAllTasks" :disabled="stopAllLoading"
-          class="rounded-full border border-red-300 bg-red-50 px-3 py-1 text-xs font-semibold text-red-600 transition-colors hover:bg-red-100">
-          {{ stopAllLoading ? '...' : '停止全部任务' }}
-        </button>
-        <span v-if="stopAllMsg" class="text-xs" :class="stopAllOk ? 'text-green-600' : 'text-red-500'">{{ stopAllMsg }}</span>
+          <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"></span>
+          <span class="text-[12px] text-slate-500">UID <span class="font-semibold tabular-nums text-slate-900">{{ uid }}</span></span>
+          <button type="button" @click="copyIboxToken" class="desk-ghost" title="只复制 access Token，不含 DEVICE-ID">
+            复制 Token
+          </button>
+          <button type="button" @click="doHealthCheck" :disabled="checkingHealth"
+            class="desk-ghost"
+            :class="accountHealth === 'ok' ? 'text-emerald-700 border-emerald-200' :
+                     accountHealth === 'expired' ? 'animate-pulse text-red-600 border-red-200' :
+                     accountHealth === 'blocked' ? 'text-blue-700 border-blue-200' :
+                     accountHealth === 'error' || accountHealth === 'soft' ? 'text-amber-700 border-amber-200' : ''">
+            {{ checkingHealth ? '检测中' :
+               accountHealth === 'ok' ? '有效' :
+               accountHealth === 'expired' ? 'TOKEN 过期' :
+               accountHealth === 'blocked' ? 'IP被封' :
+               accountHealth === 'error' || accountHealth === 'soft' ? '探活波动' :
+               '验活' }}
+          </button>
+          <button type="button" @click="stopAllTasks" :disabled="stopAllLoading"
+            class="desk-ghost is-danger ml-auto">
+            {{ stopAllLoading ? '…' : '停止全部' }}
+          </button>
+          <span v-if="stopAllMsg" class="w-full text-[11px]" :class="stopAllOk ? 'text-emerald-600' : 'text-red-500'">{{ stopAllMsg }}</span>
         </template>
       </div>
 
-      <!-- Mode tabs — 两行铺开，一眼看完 -->
-      <div v-if="!(swapOnlyMode && !loggedIn)" class="mb-6 grid grid-cols-4 gap-1.5">
-        <button v-for="t in [
-          {k:'buy',label:'捡漏'},{k:'sell',label:'卖求购'},{k:'place',label:'顶求购',isNew:true},{k:'batch',label:'上下架'},
-          {k:'sweep',label:'点对点'},{k:'swap',label:'互刷'},{k:'synth',label:'抢合'},{k:'presale',label:'抢购'},
-          {k:'precision',label:'精准射'},{k:'rank',label:'打榜'},{k:'quant',label:'量化出货'},{k:'announce',label:'公告锁定',isNew:true}
-        ]" :key="t.k" @click="selectMode(t.k)"
-        class="relative rounded-xl py-2.5 text-xs font-medium transition-colors"
-        :class="mode===t.k
-          ? 'bg-white text-slate-900 shadow-[0_1px_3px_rgba(0,0,0,0.08)] ring-1 ring-black/[0.04]'
-          : 'text-slate-500 hover:bg-white/70 hover:text-slate-800'">
-          <span
-            v-if="t.isNew"
-            class="absolute -right-0.5 -top-0.5 rounded-full bg-rose-500 px-1.5 py-px text-[9px] font-semibold leading-none text-white shadow-sm"
-          >新</span>
-          {{ t.label }}
-        </button>
+      <!-- 模式托盘 -->
+      <div v-if="!(swapOnlyMode && !loggedIn)" class="desk-gap">
+        <div class="desk-tray grid grid-cols-4 gap-1">
+          <button v-for="t in [
+            {k:'buy',label:'捡漏'},{k:'sell',label:'卖求购'},{k:'place',label:'顶求购',isNew:true},{k:'batch',label:'上下架'},
+            {k:'sweep',label:'点对点'},{k:'swap',label:'互刷'},{k:'synth',label:'抢合'},{k:'presale',label:'抢购'},
+            {k:'precision',label:'精准射'},{k:'rank',label:'打榜'},{k:'quant',label:'量化出货'},{k:'announce',label:'公告锁定',isNew:true}
+          ]" :key="t.k" @click="selectMode(t.k)"
+          class="desk-mode"
+          :class="mode===t.k ? 'is-on' : 'hover:text-slate-800'">
+            <span v-if="t.isNew" class="desk-mode-new absolute right-1 top-1">NEW</span>
+            {{ t.label }}
+          </button>
+        </div>
       </div>
-      <div v-else class="mb-6">
-        <div class="inline-flex rounded-xl bg-white px-4 py-2.5 text-xs font-medium text-slate-900 shadow-[0_1px_3px_rgba(0,0,0,0.08)] ring-1 ring-black/[0.04]">互刷</div>
+      <div v-else class="desk-gap">
+        <div class="desk-panel inline-flex px-4 py-2.5 text-xs font-semibold text-slate-900">互刷</div>
       </div>
-      <!-- Search (hidden in synth/sweep mode) -->
-      <div v-if="mode !== 'synth' && mode !== 'sweep' && mode !== 'presale' && mode !== 'announce'" class="relative mb-6">
-        <input v-model="searchQ" @input="doSearch" placeholder="搜索藏品名称"
-          :class="['h-12 w-full rounded-2xl border border-transparent bg-white px-4 text-base outline-none transition shadow-[0_1px_2px_rgba(0,0,0,0.04)] ring-1 ring-black/[0.06] focus:ring-2 focus:ring-slate-300/80 placeholder:text-slate-400', isError('buySearch') ? 'border-red-300' : 'border-slate-200']" />
-        <span v-if="searchQ" @click="searchQ='';searchResults=[]"
-          class="absolute right-4 top-1/2 -translate-y-1/2 cursor-pointer text-lg text-slate-400 hover:text-slate-600 transition-colors">&times;</span>
-        <div v-if="searchResults.length" class="absolute z-20 mt-2 w-full overflow-hidden rounded-2xl bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)] ring-1 ring-black/[0.04] shadow-lg">
-          <div v-for="r in searchResults" :key="r.id" @click="selectColl(r)"
-            class="cursor-pointer border-b border-slate-100 px-5 py-3 last:border-0 transition-colors hover:bg-slate-50">
-            <div class="truncate text-sm text-slate-900">{{ r.name }}</div>
-            <div class="mt-0.5 flex items-center gap-2 text-xs text-slate-500">
-              <span>ID {{ r.id }}</span>
-              <span v-if="r.consignment_status === 1" class="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700">已开寄售</span>
-              <span v-else class="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">未开寄售 · 可先选</span>
+      <!-- Search -->
+      <div v-if="mode !== 'synth' && mode !== 'sweep' && mode !== 'presale' && mode !== 'announce'" class="relative desk-gap">
+        <div class="flex items-center gap-2">
+          <div class="relative min-w-0 flex-1">
+            <input v-model="searchQ" @input="doSearch" placeholder="搜索藏品名称"
+              :class="['desk-field w-full px-4 pr-10 text-base placeholder:text-slate-400', isError('buySearch') ? 'border-red-300' : '']" />
+            <span v-if="searchQ" @click="searchQ='';searchResults=[];searchMode='query';recentHasMore=false"
+              class="absolute right-3 top-1/2 -translate-y-1/2 cursor-pointer text-lg text-slate-400 hover:text-slate-600 transition-colors">&times;</span>
+          </div>
+          <button
+            type="button"
+            class="desk-ghost shrink-0 whitespace-nowrap px-3 py-2 text-sm disabled:opacity-50"
+            :disabled="recentLoading"
+            @click="onFetchRecentClick"
+          >{{ recentLoading ? '获取中…' : '获取藏品' }}</button>
+        </div>
+        <div v-if="searchResults.length || (searchMode==='recent' && recentLoading)" class="absolute z-20 mt-2 w-full overflow-hidden rounded-[14px] bg-[#FFFFFF] shadow-lg" style="box-shadow: 0 0 0 1px #E8EBEE, 0 8px 24px rgba(17,24,39,0.08)">
+          <div v-if="!searchResults.length && recentLoading" class="px-4 py-6 text-center text-xs text-slate-400">加载中…</div>
+          <div class="max-h-72 overflow-y-auto">
+            <div v-for="r in searchResults" :key="r.id" @click="selectColl(r)"
+              class="flex cursor-pointer items-center gap-3 border-b border-slate-100 px-4 py-3 last:border-0 transition-colors hover:bg-slate-50">
+              <img
+                v-if="thumbUrl(r.cover_url)"
+                :src="thumbUrl(r.cover_url)"
+                alt=""
+                class="h-10 w-10 shrink-0 rounded-lg bg-slate-100 object-cover"
+                loading="lazy"
+              />
+              <div v-else class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-[10px] text-slate-400">无图</div>
+              <div class="min-w-0 flex-1">
+                <div class="truncate text-sm text-slate-900">{{ r.name }}</div>
+                <div class="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                  <span>ID {{ r.id }}</span>
+                  <span v-if="r.floor_price > 0">地板 ¥{{ Number(r.floor_price).toFixed(0) }}</span>
+                  <span v-if="r.consignment_status === 1" class="text-[10px] font-medium text-emerald-700">已开寄售</span>
+                  <span v-else class="text-[10px] font-medium text-amber-700">未开寄售 · 可先选</span>
+                </div>
+              </div>
             </div>
+            <button
+              v-if="searchMode==='recent' && recentHasMore"
+              type="button"
+              class="w-full border-t border-slate-100 px-4 py-2.5 text-center text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+              :disabled="recentLoadingMore"
+              @click="fetchRecentListed({ reset: false })"
+            >{{ recentLoadingMore ? '加载中…' : '再加载' }}</button>
           </div>
         </div>
       </div>
 
       <!-- Selected badge -->
-      <div v-if="curGid && mode !== 'synth' && mode !== 'sweep' && mode !== 'presale' && mode !== 'announce'" class="mb-6 flex items-center gap-3 rounded-xl bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)] ring-1 ring-black/[0.04] px-4 py-3">
+      <div v-if="curGid && mode !== 'synth' && mode !== 'sweep' && mode !== 'presale' && mode !== 'announce'" class="desk-panel desk-gap flex items-center gap-3 px-4 py-3">
         <span class="truncate text-sm font-medium text-slate-900">{{ curCname }}</span>
         <span class="shrink-0 text-xs text-slate-500">ID {{ curGid }}</span>
         <span @click="mode==='sell'?(sellGid=0,sellCname=''):mode==='place'?(placeGid=0,placeCname=''):mode==='batch'?(batchGid=0,batchCname=''):mode==='sweep'?(sweepGid=0,sweepCname=''):mode==='precision'?(precisionGid=0,precisionCname='',precisionOrders=[],precisionSelectedOrder=null,precisionHoldings=[],precisionResult=''):mode==='rank'?(rankGid=0,rankCname='',rankEstimate=null,rankFloor=null):mode==='quant'?(quantGid=0,quantCname='',quantFloor=null):(buyGid=0,buyCname='')"
@@ -3395,59 +3974,53 @@ function precisionNextPage() { if (precisionOrdersPage.value * 20 < precisionOrd
       </div>
 
       <!-- ════════════════ BUY 捡漏 ════════════════ -->
-      <div v-if="mode==='buy'" class="space-y-5">
+      <div v-if="mode==='buy'" class="desk-stack-tight">
         <div class="grid grid-cols-3 gap-2">
           <button
             v-for="m in buyModes"
             :key="m.key"
             type="button"
             @click="buyMode = m.key"
-            class="relative rounded-xl border px-2 py-2.5 text-center transition-colors"
-            :class="buyMode === m.key
-              ? 'border-zinc-900 bg-zinc-900 text-white'
-              : 'border-slate-200 bg-white text-slate-600'">
+            class="desk-strategy relative px-2 py-3 text-center"
+            :class="buyMode === m.key ? 'is-on' : ''">
             <span
               v-if="m.recommend"
-              class="absolute -right-1 -top-1 rounded-full bg-rose-500 px-1.5 py-px text-[9px] font-semibold leading-none text-white shadow-sm"
-            >推荐</span>
-            <div class="text-[12px] font-semibold leading-tight">{{ m.label }}</div>
-            <div class="mt-0.5 text-[10px] opacity-70 leading-tight">{{ m.tip }}</div>
+              class="absolute right-1.5 top-1.5 text-[9px] font-bold tracking-wide text-[#9AA0A6]"
+              :class="buyMode === m.key ? 'text-[#5B616E]' : ''"
+            >荐</span>
+            <div class="text-[12px] font-semibold leading-tight tracking-wide">{{ m.label }}</div>
+            <div class="mt-1 text-[10px] leading-tight opacity-60">{{ m.tip }}</div>
           </button>
         </div>
-        <p v-if="buyMode === 'normal'" class="text-[11px] text-slate-400 -mt-3">普通：查挂单后逐笔 purchase，适合精捡。</p>
-        <p v-else-if="buyMode === 'cross'" class="text-[11px] text-slate-400 -mt-3">交叉：批购与普通下单穿插（当前默认捡漏逻辑）。</p>
-        <p v-else class="text-[11px] text-slate-400 -mt-3">纯批量：只打批购；过于频繁时休息 60s（原生提示）。</p>
+        <p v-if="buyMode === 'normal'" class="text-[11px] leading-relaxed text-slate-400">普通：查挂单后逐笔 purchase，适合精捡。</p>
+        <p v-else-if="buyMode === 'cross'" class="text-[11px] leading-relaxed text-slate-400">交叉：批购与普通下单穿插（当前默认）。</p>
+        <p v-else class="text-[11px] leading-relaxed text-slate-400">纯批量：只打批购；过频休息 60s。</p>
 
         <div class="flex gap-3">
-          <input v-model="buyPrice" type="number" placeholder="目标价 ¥" :class="['h-12 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-base outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-50 flex-1', isError('buyPrice') ? 'border-red-300' : 'border-slate-200']" />
-          <input v-model="buyQty" type="number" placeholder="数量" :class="['h-12 w-20 rounded-xl border border-slate-200 bg-slate-50 px-3 text-base outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-50', isError('buyQty') ? 'border-red-300' : 'border-slate-200']" min="1" />
+          <input v-model="buyPrice" type="number" placeholder="目标价 ¥" :class="['desk-field flex-1 px-3 text-base tabular-nums', isError('buyPrice') ? 'border-red-300' : '']" />
+          <input v-model="buyQty" type="number" placeholder="数量" :class="['desk-field w-20 px-3 text-base tabular-nums', isError('buyQty') ? 'border-red-300' : '']" min="1" />
         </div>
 
         <div v-if="buyMode === 'batch'" class="flex items-center gap-3">
-          <span class="shrink-0 text-sm text-slate-600">批购间隔</span>
+          <span class="shrink-0 text-[13px] text-slate-600">批购间隔</span>
           <input v-model="buyBatchInterval" type="number" min="1" step="0.5" placeholder="6"
-            class="h-12 w-24 rounded-xl border border-slate-200 bg-slate-50 px-3 text-base outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-50" />
-          <span class="text-sm text-slate-400">秒（默认 6）</span>
+            class="desk-field w-24 px-3 text-base tabular-nums" />
+          <span class="text-[12px] text-slate-400">秒</span>
         </div>
 
-        <!-- Auto-pay toggle -->
-        <label class="flex h-10 items-center justify-between text-sm font-medium">
-          <span class="text-slate-600">自动支付</span>
+        <label class="desk-panel flex h-12 items-center justify-between px-4 text-[13px] font-medium">
+          <span class="text-slate-700">自动支付</span>
           <input type="checkbox" v-model="buyAutoPay" class="peer sr-only" />
-          <span class="relative h-6 w-11 rounded-full bg-slate-200 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform peer-checked:bg-blue-600 peer-checked:after:translate-x-5 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-blue-600"></span>
+          <span class="relative h-6 w-11 rounded-full bg-slate-200 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform peer-checked:bg-zinc-900 peer-checked:after:translate-x-5"></span>
         </label>
-        <input v-if="buyAutoPay" v-model="buyPwd" type="password" placeholder="支付密码" class="h-12 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-base outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-50" />
-
-        <div class="flex items-center gap-2 text-sm text-emerald-600">
-          <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
-          捡漏优先本机直连（CORS 才走同域反代）
-        </div>
+        <input v-if="buyAutoPay" v-model="buyPwd" type="password" placeholder="支付密码" class="desk-field w-full px-3 text-base" />
 
         <button @click="buyToggle" :disabled="!buyGid"
-          :class="buyRunning ? 'bg-red-600 text-white' : 'bg-zinc-900 text-white hover:bg-zinc-800'"
-          class="flex h-12 w-full items-center justify-center rounded-full text-base font-semibold transition-colors disabled:opacity-30">
+          :class="buyRunning ? 'bg-red-600 text-white' : 'bg-zinc-900 text-[#F7F7F5] hover:bg-zinc-800'"
+          class="desk-cta flex w-full items-center justify-center text-base disabled:opacity-30">
           {{ buyRunning ? '停止' : '开始捡漏' }}
         </button>
+        <p class="text-center text-[11px] text-slate-400">本机直连优先</p>
         <LogPanel :logs="buyLogs" title="捡漏日志 · 本机直连" variant="chat" />
       </div>
 
@@ -3652,9 +4225,22 @@ function precisionNextPage() { if (precisionOrdersPage.value * 20 < precisionOrd
         <p v-else class="text-sm text-slate-500">先搜索并选择藏品</p>
         <p v-if="loginErr && mode==='swap'" class="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-600">{{ loginErr }}</p>
 
-        <div class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-[12px] leading-relaxed text-amber-900">
-          大小号也须用本页「获取验证码」发出的短信登录，勿用官方 App 验证码。
+        <div class="rounded-xl border border-[#E8EBEE] bg-[#F1F3F5] px-3 py-2.5 text-[12px] leading-relaxed text-[#5B616E]">
+          大小号也须用本页发出的短信登录，勿用官方 App 验证码。
         </div>
+        <div class="flex gap-2">
+          <button type="button" @click="setSmsCaptchaMode('local')"
+            :class="['flex-1 h-9 rounded-xl text-xs font-medium border transition-colors', smsCaptchaMode==='local' ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-600']">
+            本地验证
+          </button>
+          <button type="button" @click="setSmsCaptchaMode('auto')"
+            :class="['flex-1 h-9 rounded-xl text-xs font-medium border transition-colors', smsCaptchaMode==='auto' ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-600']">
+            自动发送验证
+          </button>
+        </div>
+        <p class="text-center text-[11px] text-slate-400 -mt-1">
+          {{ smsCaptchaMode==='auto' ? '收不到短信时选自动发送' : '默认本机弹出极验后再发短信' }}
+        </p>
         <!-- 大小号登录：并排 -->
         <div class="grid gap-3 sm:grid-cols-2">
           <div class="rounded-2xl bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)] ring-1 ring-black/[0.04] p-4 space-y-2.5">
@@ -3673,7 +4259,7 @@ function precisionNextPage() { if (precisionOrdersPage.value * 20 < precisionOrd
               <input v-model="swapCodeA" placeholder="验证码" class="h-10 min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-50" :disabled="swapLoggedA" />
               <button @click="sendSwapSms('A')" :disabled="swapSmsLoadingA || swapLoggedA"
                 class="h-10 shrink-0 rounded-xl px-3 text-xs font-medium text-blue-600 disabled:text-slate-400">
-                {{ swapSmsLoadingA ? '发送中...' : swapSmsSentA ? '已发送' : '获取验证码' }}
+                {{ swapSmsLoadingA ? (smsCaptchaMode==='auto' ? '自动发送中…' : '请完成本地验证…') : swapSmsSentA ? '已发送' : '获取验证码' }}
               </button>
               <button @click="doSwapLogin('A')" :disabled="swapLoginA || swapLoggedA"
                 class="h-10 shrink-0 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 disabled:border-0 disabled:text-green-600">
@@ -3699,7 +4285,7 @@ function precisionNextPage() { if (precisionOrdersPage.value * 20 < precisionOrd
               <input v-model="swapCodeB" placeholder="验证码" class="h-10 min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-50" :disabled="swapLoggedB" />
               <button @click="sendSwapSms('B')" :disabled="swapSmsLoadingB || swapLoggedB"
                 class="h-10 shrink-0 rounded-xl px-3 text-xs font-medium text-blue-600 disabled:text-slate-400">
-                {{ swapSmsLoadingB ? '发送中...' : swapSmsSentB ? '已发送' : '获取验证码' }}
+                {{ swapSmsLoadingB ? (smsCaptchaMode==='auto' ? '自动发送中…' : '请完成本地验证…') : swapSmsSentB ? '已发送' : '获取验证码' }}
               </button>
               <button @click="doSwapLogin('B')" :disabled="swapLoginB || swapLoggedB"
                 class="h-10 shrink-0 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 disabled:border-0 disabled:text-green-600">
@@ -3843,7 +4429,7 @@ function precisionNextPage() { if (precisionOrdersPage.value * 20 < precisionOrd
 
       <!-- ════════════════ PRESALE 抢购 ════════════════ -->
       <div v-if="mode==='presale'" class="space-y-5">
-        <div class="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+        <div class="rounded-xl border border-[#E8EBEE] bg-[#F1F3F5] px-4 py-3 text-sm text-[#5B616E]">
           <template v-if="presaleQuota.unlimited">管理员不限次</template>
           <template v-else>
             今日抢购剩余 <b>{{ presaleQuota.remaining }}</b> / {{ presaleQuota.limit }} 次（每次派发计1次，提100代理）
@@ -4093,15 +4679,13 @@ function precisionNextPage() { if (precisionOrdersPage.value * 20 < precisionOrd
         <div class="rounded-2xl bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.04)] ring-1 ring-black/[0.04] space-y-3">
           <div class="text-base font-semibold text-slate-900">公告锁定 · 本机直连</div>
           <p class="text-sm text-slate-500 leading-relaxed">
-            <template v-if="isYearVip">年卡 · 公告锁不限次 · 本机直连发现/锁定（不支付）</template>
-            <template v-else>月卡 · 公告锁每日 3 次 · 本机直连发现/锁定（不支付）</template>
+            {{ announceTierHint }} · 本机直连发现/锁定（不支付）
           </p>
           <p class="text-[12px] text-slate-400">
-            开放：北京时间 {{ announceQuota.open_hours || '09:00–23:59' }} · 本地轮询约 350ms · 锁到即停并推送
+            全天可用 · 本地轮询约 350ms · 锁到即停并推送
           </p>
-          <div class="text-[13px]" :class="announceQuota.open_now === false ? 'text-amber-600' : 'text-emerald-600'">
-            <template v-if="announceQuota.open_now === false">当前时段已关闭（{{ announceQuota.open_hours }}）</template>
-            <template v-else-if="announceQuota.unlimited">配额：不限次</template>
+          <div class="text-[13px] text-emerald-600">
+            <template v-if="announceQuota.unlimited">配额：不限次</template>
             <template v-else>今日剩余 {{ announceQuota.remaining }}/{{ announceQuota.limit }}</template>
           </div>
           <div class="flex gap-2">
@@ -4138,11 +4722,12 @@ function precisionNextPage() { if (precisionOrdersPage.value * 20 < precisionOrd
         <LogPanel :logs="announceLogs" title="公告锁日志 · 本机直连" variant="chat" />
       </div>
 
-      <!-- ════════════════ 历史任务 ════════════════ -->
-      <div class="overflow-hidden rounded-2xl bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)] ring-1 ring-black/[0.04]">
-        <button @click="historyOpen=!historyOpen; if(historyOpen) loadHistory()" class="flex w-full items-center justify-between px-4 py-3 text-sm text-slate-500 transition-colors hover:bg-slate-50">
+      <!-- 历史任务 -->
+      <div class="desk-panel desk-gap-lg overflow-hidden">
+        <button type="button" @click="historyOpen=!historyOpen; if(historyOpen) loadHistory()"
+          class="flex w-full items-center justify-between px-4 py-3 text-[13px] text-slate-500 transition-colors hover:bg-slate-50/80">
           <span>历史任务 ({{ taskHistory.length }})</span>
-          <span class="text-xs">{{ historyOpen ? '收起' : '展开' }}</span>
+          <span class="text-[11px] text-slate-400">{{ historyOpen ? '收起' : '展开' }}</span>
         </button>
         <div v-if="historyOpen" class="max-h-72 overflow-y-auto border-t border-slate-100">
           <div v-if="taskHistory.length===0" class="px-4 py-6 text-center text-xs text-slate-400">暂无历史任务</div>
@@ -4150,19 +4735,14 @@ function precisionNextPage() { if (precisionOrdersPage.value * 20 < precisionOrd
             <span class="shrink-0 rounded px-1.5 py-0.5 font-medium" :class="statusColor(t.status)">{{ statusLabel(t.status) }}</span>
             <span class="shrink-0 text-slate-400">{{ typeLabel(t.type) }}</span>
             <span class="flex-1 truncate text-slate-900">{{ t.cname || 'GID '+t.gid }}</span>
-            <span class="shrink-0 text-slate-400">Y{{ t.price }} x{{ t.qty || 1 }}</span>
-            <span class="w-16 shrink-0 text-right text-slate-400">{{ timeAgo(t.time) }}</span>
-            <button v-if="t.status==='running' || t.status==='stopping'" @click="stopHistoryTask(t.task_id, t.type)" class="shrink-0 rounded px-2 py-0.5 text-red-600 transition-colors hover:bg-red-100">停</button>
+            <span class="shrink-0 tabular-nums text-slate-400">¥{{ t.price }}×{{ t.qty || 1 }}</span>
+            <span class="w-14 shrink-0 text-right text-slate-400">{{ timeAgo(t.time) }}</span>
+            <button v-if="t.status==='running' || t.status==='stopping'" type="button" @click="stopHistoryTask(t.task_id, t.type)" class="shrink-0 px-1.5 text-red-600">停</button>
           </div>
         </div>
       </div>
 
-      <!-- ════════════════ 退出登录 ════════════════ -->
-      <div class="mt-6 pt-6">
-        <button @click="doLogout" class="flex h-11 w-full items-center justify-center rounded-2xl bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)] ring-1 ring-black/[0.04] text-sm font-medium text-slate-500 transition-colors hover:border-red-300 hover:text-red-600">
-          退出登录
-        </button>
-      </div>
+      <button type="button" @click="doLogout" class="desk-link">退出登录</button>
     </div>
 
     <!-- 点对点：确认卖家昵称 -->
@@ -4249,6 +4829,93 @@ function precisionNextPage() { if (precisionOrdersPage.value * 20 < precisionOrd
         </div>
       </div>
     </div>
+    </template>
+
+    <!-- NewBee 科技：多账号槽 + /newbee/tech 能力墙 -->
+    <template v-else>
+      <div v-if="!vipPreview" class="desk-gap">
+        <div class="mb-2 flex items-center justify-between gap-2">
+          <span class="text-[12px] font-semibold text-slate-700">NewBee 账号 · {{ NB_SLOT_COUNT }}</span>
+          <div class="relative flex items-center gap-2">
+            <span class="hidden text-[10px] text-slate-400 sm:inline">点空槽上号 · 点已登录切换</span>
+            <button
+              v-if="nbLoggedIn"
+              type="button"
+              class="desk-ghost px-2.5"
+              aria-label="账号操作"
+              @click="nbAccountMenuOpen = !nbAccountMenuOpen"
+            >···</button>
+            <div
+              v-if="nbLoggedIn && nbAccountMenuOpen"
+              class="absolute right-0 top-8 z-30 min-w-[132px] overflow-hidden rounded-[12px] bg-[#FFFFFF] py-1 shadow-lg"
+              style="box-shadow: 0 0 0 1px #E8EBEE, 0 8px 24px rgba(17,24,39,0.08)"
+            >
+              <button type="button" class="block w-full px-3.5 py-2 text-left text-[12px] text-slate-700 hover:bg-slate-50"
+                @click="nbAccountMenuOpen=false; renameNbAccountSlot(nbAccountSlots.find(s=>s.active)?.index)">改名</button>
+              <button type="button" class="block w-full px-3.5 py-2 text-left text-[12px] text-slate-700 hover:bg-slate-50"
+                @click="nbAccountMenuOpen=false; goNewbeeLogin()">换号/加号</button>
+              <button type="button" class="block w-full px-3.5 py-2 text-left text-[12px] text-slate-700 hover:bg-slate-50"
+                @click="nbAccountMenuOpen=false; doNewbeeLogout()">退出当前</button>
+              <button type="button" class="block w-full px-3.5 py-2 text-left text-[12px] text-red-600 hover:bg-red-50"
+                @click="nbAccountMenuOpen=false; doNewbeeLogoutAll()">退出全部</button>
+            </div>
+          </div>
+        </div>
+        <div class="grid grid-cols-5 gap-1.5">
+          <button
+            v-for="s in nbAccountSlots"
+            :key="'nb-' + s.index"
+            type="button"
+            @click="onSelectNbSlot(s.index)"
+            @contextmenu.prevent="s.occupied && renameNbAccountSlot(s.index)"
+            class="relative rounded-[12px] px-1 py-2 text-center text-[11px] transition-all"
+            :class="s.active && s.occupied
+              ? 'bg-zinc-900 text-[#F7F7F5]'
+              : s.occupied
+                ? 'desk-panel text-slate-800'
+                : 'border border-dashed border-slate-200/90 bg-transparent text-slate-400'"
+            :title="s.occupied ? '右键可改备注名' : '空槽 · 点击上号'"
+          >
+            <div class="truncate font-semibold tracking-wide">{{ s.occupied ? s.label : ('+' + (s.index + 1)) }}</div>
+            <div v-if="s.occupied" class="mt-0.5 truncate text-[9px] font-medium leading-tight"
+              :class="s.active ? 'text-[#F7F7F5]/70' : 'text-slate-500'">
+              <span v-if="s.active">当前</span>
+              <span v-else>槽 {{ s.index + 1 }}</span>
+            </div>
+          </button>
+        </div>
+      </div>
+
+      <div v-if="!vipPreview && !nbLoggedIn" class="space-y-5 pt-2">
+        <div class="text-center">
+          <h2 class="mb-1 text-xl font-semibold text-slate-900">登录 NewBee</h2>
+          <p class="text-sm text-slate-500">点上方空槽上号，可存最多 {{ NB_SLOT_COUNT }} 个账号</p>
+        </div>
+        <div class="rounded-xl border border-[#E8EBEE] bg-[#F1F3F5] px-3.5 py-3 text-[13px] leading-relaxed text-[#5B616E]">
+          NewBee 账号与 iBox 分开保存，不会互相顶号。
+        </div>
+        <button
+          type="button"
+          class="flex h-12 w-full items-center justify-center rounded-xl bg-zinc-900 text-base font-semibold text-white transition-colors hover:bg-zinc-800"
+          @click="goNewbeeLogin()"
+        >去 NewBee 上号</button>
+      </div>
+      <div v-else class="space-y-4 pt-1">
+        <div class="desk-status desk-gap">
+          <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"></span>
+          <span class="text-[12px] text-slate-500">
+            NewBee
+            <span v-if="nbProfile.uid" class="font-semibold tabular-nums text-slate-900"> · UID {{ nbProfile.uid }}</span>
+            <span v-else-if="vipPreview" class="font-semibold text-slate-900"> · 预览</span>
+            <span v-if="nbOccupiedCount > 1" class="text-slate-400"> · {{ nbOccupiedCount }}/{{ NB_SLOT_COUNT }}</span>
+          </span>
+          <div v-if="!vipPreview" class="ml-auto flex items-center gap-1.5">
+            <button type="button" class="desk-ghost" @click="goNewbeeLogin()">换号</button>
+            <button type="button" class="desk-ghost is-danger" @click="doNewbeeLogout">退出</button>
+          </div>
+        </div>
+        <NewbeeTech :key="'nb-tech-' + (nbProfile.token || nbProfile.uid || '0')" />
+      </div>
     </template>
   </div>
 </template>

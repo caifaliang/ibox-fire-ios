@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.15",
-  "build": "25",
-  "ipaUrl": "https://ai.iboxai.top/downloads/ibox-fire.ipa?v=25",
-  "notes": "修复卖求购 relationId/Int64 JSON 导致 c=10001",
+  "versionName": "1.0.16",
+  "build": "26",
+  "ipaUrl": "https://ai.iboxai.top/downloads/ibox-fire.ipa?v=26",
+  "notes": "登录默认自动发送验证；发码文案不再展示出口",
   "force": false
 }

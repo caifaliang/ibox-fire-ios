@@ -128,6 +128,8 @@ final class AppViewModel: ObservableObject {
     @Published var smsSent = false
     @Published var smsLoading = false
     @Published var loginLoading = false
+    /// local=本机极验；auto=服务端自动过验证后发码；默认自动
+    @Published var smsCaptchaMode: String = UserDefaults.standard.string(forKey: "ibox.sms.captcha_mode") == "local" ? "local" : "auto"
 
     @Published var nbLoggedIn = false
     @Published var nbToken = ""
@@ -797,14 +799,39 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    func setSmsCaptchaMode(_ mode: String) {
+        let m = mode == "auto" ? "auto" : "local"
+        smsCaptchaMode = m
+        UserDefaults.standard.set(m, forKey: "ibox.sms.captcha_mode")
+    }
+
     func requestSendSms() {
         guard requireVip() else { return }
         let phone = iboxPhone.filter { !$0.isWhitespace }
         guard phone.count >= 11 else { iboxLoginError = "请输入手机号"; return }
         smsLoading = true
-        iboxLoginError = "请完成本机极验…"
         smsSent = false
         prefs.set(phone, forKey: kPhone)
+        if smsCaptchaMode == "auto" {
+            iboxLoginError = ""
+            Task {
+                do {
+                    try await api.sendSmsAuto(phone: phone, proxy: "", chain: "auto")
+                    await MainActor.run {
+                        smsSent = true
+                        smsLoading = false
+                        appendLog("自动验证码已发送", type: "buy")
+                    }
+                } catch {
+                    await MainActor.run {
+                        iboxLoginError = error.localizedDescription
+                        smsLoading = false
+                    }
+                }
+            }
+            return
+        }
+        iboxLoginError = "请完成本地验证…"
         showGeetestSheet = true
     }
 
