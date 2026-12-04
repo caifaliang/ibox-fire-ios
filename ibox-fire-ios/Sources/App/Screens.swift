@@ -712,11 +712,9 @@ struct ProfileScreen: View {
     }
 
     private func aliveColor(_ alive: Bool?) -> Color {
-        switch alive {
-        case true: return Color.green
-        case false: return Color.red
-        case nil: return Color.gray.opacity(0.5)
-        }
+        if alive == true { return Color.green }
+        if alive == false { return Color.red }
+        return Color.gray.opacity(0.5)
     }
 
     private func accountSubline(_ a: IboxAccount) -> String {
