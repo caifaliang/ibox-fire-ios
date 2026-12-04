@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.19",
-  "build": "29",
-  "ipaUrl": "https://ai.iboxai.top/downloads/ibox-fire.ipa?v=29",
-  "notes": "求购互刷；底栏上号+日志页；号池 Token/退出/issue；H5 换号清缓存",
+  "versionName": "1.0.20",
+  "build": "30",
+  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=30",
+  "notes": "修加号继承密码；支付/寄售密码文案；求购收银台 initiator 0/1 重试",
   "force": false
 }

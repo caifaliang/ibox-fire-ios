@@ -844,8 +844,8 @@ private struct IboxAccountTileView: View {
                         .lineLimit(1)
                 }
                 HStack(spacing: 6) {
-                    metaChip(account.payPassword.isEmpty ? "支付✗" : "支付✓", ok: !account.payPassword.isEmpty)
-                    metaChip(account.consignPassword.isEmpty ? "寄售✗" : "寄售✓", ok: !account.consignPassword.isEmpty)
+                    metaChip(account.payPassword.isEmpty ? "支付密码✗" : "支付密码✓", ok: !account.payPassword.isEmpty)
+                    metaChip(account.consignPassword.isEmpty ? "寄售密码✗" : "寄售密码✓", ok: !account.consignPassword.isEmpty)
                 }
                 if hasIssue {
                     VStack(alignment: .leading, spacing: 2) {
@@ -1360,7 +1360,7 @@ struct RingPane: View {
                             Text(a.displayLabel() + (a.isTokenLogin() ? " · Token" : ""))
                                 .font(.caption.weight(.medium))
                             Text(
-                                "支付\(payOk ? "✓" : "✗")  寄售\(consignOk ? "✓" : "✗")  持仓\(hold.map(String.init) ?? "-")  已买\(bought)/\(targetN)"
+                                "支付密码\(payOk ? "✓" : "✗")  寄售密码\(consignOk ? "✓" : "✗")  持仓\(hold.map(String.init) ?? "-")  已买\(bought)/\(targetN)"
                             )
                             .font(.caption2)
                             .foregroundStyle(payOk && consignOk ? Palette.textSecondary : Palette.danger)

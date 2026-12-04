@@ -63,7 +63,9 @@ enum PurchasePlaceClient {
         onLog("求购单已创建 id=\(parsed.orderId) uuid=\(String(parsed.orderUuid.prefix(20))) rel=\(parsed.orderRelationId)")
 
         let payKey = parsed.orderUuid.isEmpty ? "\(parsed.orderId)" : parsed.orderUuid
-        _ = await ibox.get("/payment-service/cashiers/gain?orderUUId=\(payKey)&paymentInitiatorType=1")
+        // 建单后稍等再拉收银台（偶发立刻 gain 无 link）
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        _ = await HfpayPayer.cashiersLink(ibox: ibox, orderId: payKey)
         let payer = HfpayPayer(iboxToken: token)
         let outcome = await payer.pay(ibox: ibox, orderId: payKey, payPassword: payPassword)
         if !outcome.ok {

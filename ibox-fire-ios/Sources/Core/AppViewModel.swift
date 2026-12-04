@@ -864,6 +864,10 @@ final class AppViewModel: ObservableObject {
         iboxLoginError = ""
         Task {
             do {
+                // 加号前把当前号 UI 密码写回池，再清空会话密码，避免新号继承
+                persistActiveIboxPasswordsFromUi()
+                buyPayPwd = ""
+                consignPwd = ""
                 let (token, uid) = try api.verifyIboxToken(raw)
                 iboxToken = token
                 iboxLoggedIn = true
@@ -962,6 +966,10 @@ final class AppViewModel: ObservableObject {
         iboxLoginError = ""
         Task {
             do {
+                // 加号前写回当前号密码并清空会话，避免新号继承上一号支付/寄售密码
+                persistActiveIboxPasswordsFromUi()
+                buyPayPwd = ""
+                consignPwd = ""
                 let did = api.currentLoginDeviceId()
                 let (token, uid) = try await LocalSailAuth.loginVerify(phone: phone, code: iboxCode, deviceId: did)
                 iboxToken = token
@@ -1042,12 +1050,24 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    /// 把当前会话里的支付/寄售密码写回活跃号（切号/加号前调用）。
+    private func persistActiveIboxPasswordsFromUi() {
+        guard let curId = accountStore.active()?.id else { return }
+        accountStore.update(curId) {
+            var a = $0
+            if !buyPayPwd.isEmpty { a.payPassword = buyPayPwd }
+            if !consignPwd.isEmpty { a.consignPassword = consignPwd }
+            return a
+        }
+    }
+
     func upsertIboxAccountFromSession(uid: Int64? = nil, loginVia: String = "") {
         let tok = JwtUtil.normalize(iboxToken)
         guard !tok.isEmpty else { return }
         let u = uid ?? JwtUtil.uid(tok) ?? 0
         let via = loginVia.isEmpty ? (iboxPhone.isEmpty ? "token" : "sms") : loginVia
         let phone = via == "token" ? "" : iboxPhone
+        // 登录加号不传会话密码：新号保持空；同 uid 重登由 store 空白合并保留旧密码
         accountStore.upsert(
             IboxAccount(
                 token: tok,
@@ -1055,14 +1075,21 @@ final class AppViewModel: ObservableObject {
                 phone: phone,
                 note: IboxAccountStore.defaultNote(phone: phone, uid: u),
                 deviceId: api.currentLoginDeviceId(),
-                payPassword: buyPayPwd,
-                consignPassword: consignPwd,
+                payPassword: "",
+                consignPassword: "",
                 loginVia: via,
                 alive: true,
                 active: true
             )
         )
         iboxAccounts = accountStore.load()
+        if let a = accountStore.active() {
+            buyPayPwd = a.payPassword
+            consignPwd = a.consignPassword
+        } else {
+            buyPayPwd = ""
+            consignPwd = ""
+        }
     }
 
     func iboxFireBusy() -> Bool {

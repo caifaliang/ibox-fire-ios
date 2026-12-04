@@ -70,7 +70,7 @@ final class PurchaseRingEngine: @unchecked Sendable {
             keys.map { byKey[$0]?.displayLabel() ?? $0 }.joined(separator: ",")
         )
         await probeAll(byKey: byKey, holdIds: &holdIds)
-        emitProgress(keys: keys, buyCounts: buyCounts, holdIds: holdIds)
+        emitProgress(keys: keys, buyCounts: buyCounts, holdIds: holdIds, byKey: byKey)
 
         var totalBuys = 0
         while !stopFlag {
@@ -87,7 +87,7 @@ final class PurchaseRingEngine: @unchecked Sendable {
             if pick == nil {
                 onLog("[全局] 暂无配对，重新探测持仓…")
                 await probeAll(byKey: byKey, holdIds: &holdIds)
-                emitProgress(keys: keys, buyCounts: buyCounts, holdIds: holdIds)
+                emitProgress(keys: keys, buyCounts: buyCounts, holdIds: holdIds, byKey: byKey)
                 pick = PurchaseRingSelect.pickPair(
                     slots: slotsOf(keys: keys, buyCounts: buyCounts, holdIds: holdIds),
                     targetBuys: cfg.targetBuys,
@@ -123,7 +123,7 @@ final class PurchaseRingEngine: @unchecked Sendable {
                 buyCounts[pick.buyerPhone, default: 0] += 1
                 totalBuys += 1
                 onLog("[\(tag(buyer))] 买入计数 \(buyCounts[pick.buyerPhone] ?? 0)/\(cfg.targetBuys)")
-                emitProgress(keys: keys, buyCounts: buyCounts, holdIds: holdIds)
+                emitProgress(keys: keys, buyCounts: buyCounts, holdIds: holdIds, byKey: byKey)
             } else if PurchaseRingSelect.isAccountBlocker(failMsg) {
                 let issueKey = PurchaseRingSelect.issuePhone(
                     message: failMsg,
@@ -282,12 +282,17 @@ final class PurchaseRingEngine: @unchecked Sendable {
         }
     }
 
-    private func emitProgress(keys: [String], buyCounts: [String: Int], holdIds: [String: [Int64]]) {
+    private func emitProgress(
+        keys: [String],
+        buyCounts: [String: Int],
+        holdIds: [String: [Int64]],
+        byKey: [String: IboxAccount]? = nil
+    ) {
         onProgress(RingProgress(
             buyCounts: buyCounts,
             holdCounts: holdIds.mapValues(\.count)
         ))
-        onLog("[全局] 进度 \(progressLine(keys: keys, buyCounts: buyCounts))")
+        onLog("[全局] 进度 \(progressLine(keys: keys, buyCounts: buyCounts, byKey: byKey))")
     }
 
     private func progressLine(

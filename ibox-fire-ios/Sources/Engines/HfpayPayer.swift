@@ -31,10 +31,28 @@ final class HfpayPayer: @unchecked Sendable {
         _ = try? await http.data(for: req)
     }
 
+    /// 对齐 Android：寄售/捡漏 initiator=0；求购偶发要 1；多字段取链接。
+    static func cashiersLink(ibox: IboxClient, orderId: String) async -> String {
+        let oid = orderId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !oid.isEmpty else { return "" }
+        for initType in [0, 1] {
+            let data = await ibox.get(
+                "/payment-service/cashiers/gain?orderUUId=\(oid)&paymentInitiatorType=\(initType)"
+            )
+            let dict = JSONX.dataDict(data)
+            let keys = ["link", "url", "payUrl", "pay_url", "cashierUrl", "cashier_url"]
+            for k in keys {
+                let v = JSONX.stringVal(dict[k]).trimmingCharacters(in: .whitespaces)
+                if v.hasPrefix("http") { return v }
+            }
+        }
+        return ""
+    }
+
     func fetchPayUuid(ibox: IboxClient, orderId: String) async -> String {
-        let data = await ibox.get("/payment-service/cashiers/gain?orderUUId=\(orderId)&paymentInitiatorType=0")
-        let link = (JSONX.dataDict(data)["link"] as? String) ?? ""
-        guard let url = URL(string: link),
+        let link = await Self.cashiersLink(ibox: ibox, orderId: orderId)
+        guard !link.isEmpty,
+              let url = URL(string: link),
               let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let uuid = comps.queryItems?.first(where: { $0.name == "uuid" })?.value else { return "" }
         return uuid
@@ -44,8 +62,14 @@ final class HfpayPayer: @unchecked Sendable {
         let pwd = payPassword.trimmingCharacters(in: .whitespaces)
         var lastErr = ""
         for attempt in 0..<3 {
+            if attempt > 0 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
             let uuid = await fetchPayUuid(ibox: ibox, orderId: orderId)
-            if uuid.isEmpty { return PayOutcome(ok: false, detail: "收银台无支付链接") }
+            if uuid.isEmpty {
+                if attempt < 2 { continue }
+                return PayOutcome(ok: false, detail: "收银台无支付链接")
+            }
             if uuid.count < 25 { return PayOutcome(ok: false, detail: "支付uuid异常") }
             await transVerify(uuid: uuid)
             let encPwd = HfpayCrypto.encryptPassword(pwd, payUuid: uuid)
