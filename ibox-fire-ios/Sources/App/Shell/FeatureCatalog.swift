@@ -20,7 +20,7 @@ struct ShellFeatureCat: Identifiable, Hashable {
 enum FeatureCatalog {
     static let techFeatures: [ShellTechTab] = [
         .init(key: "seg_snipe", label: "全盘捡漏", localReady: true, isNew: true),
-        .init(key: "recommend_lock", label: "推荐锁定", localReady: true, isNew: true),
+        .init(key: "ring", label: "求购互刷", localReady: true, isNew: true),
         .init(key: "announce", label: "公告锁定", localReady: true, isNew: false),
         .init(key: "buy", label: "捡漏", localReady: true, isNew: false),
         .init(key: "batch", label: "上下架", localReady: true, isNew: false),
@@ -29,6 +29,7 @@ enum FeatureCatalog {
         .init(key: "presale", label: "抢购", localReady: true, isNew: false),
         .init(key: "sweep", label: "点对点", localReady: true, isNew: true),
         .init(key: "precision", label: "精准射", localReady: true, isNew: true),
+        .init(key: "recommend_lock", label: "推荐锁定", localReady: true, isNew: true),
     ]
 
     static let queryFeatures: [ShellTechTab] = [

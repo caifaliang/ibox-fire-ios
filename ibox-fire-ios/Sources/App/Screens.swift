@@ -300,6 +300,13 @@ struct CollSearchBox: View {
 struct ModeLogPanel: View {
     @EnvironmentObject var vm: AppViewModel
     @EnvironmentObject var runner: TaskRunner
+
+    private var filteredLogs: [LogLine] {
+        let all = vm.currentLogs
+        guard vm.techMode == .ring, !vm.ringLogFilter.isEmpty else { return all }
+        return all.filter { $0.msg.contains(vm.ringLogFilter) }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
@@ -307,7 +314,7 @@ struct ModeLogPanel: View {
             } label: {
                 HStack {
                     Text("日志").font(.caption.bold())
-                    Text("\(vm.currentLogs.count)").font(.caption2).foregroundStyle(.secondary)
+                    Text("\(filteredLogs.count)").font(.caption2).foregroundStyle(.secondary)
                     if vm.isCurrentModeLive {
                         Text("LIVE").font(.caption2.bold()).foregroundStyle(.red)
                     }
@@ -327,7 +334,7 @@ struct ModeLogPanel: View {
             if vm.logExpanded {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 4) {
-                        ForEach(vm.currentLogs) { l in
+                        ForEach(filteredLogs) { l in
                             HStack(alignment: .top, spacing: 6) {
                                 Text(l.time).font(.caption2.monospaced()).foregroundStyle(.secondary)
                                 Text(l.msg).font(.caption)
@@ -337,7 +344,7 @@ struct ModeLogPanel: View {
                     }.padding(.horizontal).padding(.bottom, 8)
                 }
                 .frame(maxHeight: 160)
-            } else if let latest = vm.currentLogs.first {
+            } else if let latest = filteredLogs.first {
                 Text(latest.msg).font(.caption).lineLimit(1)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal).padding(.bottom, 8)
@@ -502,7 +509,8 @@ private struct AccountH5Launch: Identifiable {
     let uid: Int64
 }
 
-struct ProfileScreen: View {
+/// 底栏「上号」：iBox 号池 + NewBee（对齐 APK AccountsPane）
+struct AccountsScreen: View {
     @EnvironmentObject var vm: AppViewModel
     @State private var addExpanded = false
     @State private var settingsAcc: IboxAccount?
@@ -510,6 +518,146 @@ struct ProfileScreen: View {
     @State private var editNote = ""
     @State private var editPay = ""
     @State private var editConsign = ""
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text("iBox 号池与 NewBee 登录集中管理 · 科技页直接开火")
+                        .font(.caption)
+                        .foregroundStyle(Palette.textMuted)
+                }
+                Section {
+                    Text("本机多号切换 · 互刷/捡漏共用号池")
+                        .font(.caption)
+                        .foregroundStyle(Palette.textMuted)
+                    if !vm.iboxAccountMsg.isEmpty {
+                        Text(vm.iboxAccountMsg)
+                            .font(.caption)
+                            .foregroundStyle(
+                                vm.iboxAccountMsg.contains("成功") || vm.iboxAccountMsg.hasPrefix("已")
+                                ? Palette.success : Palette.textPrimary
+                            )
+                    }
+                    HStack(spacing: 8) {
+                        Button(addExpanded ? "收起加号" : "加号") { addExpanded.toggle() }
+                            .buttonStyle(.bordered)
+                        Button(vm.iboxAccountsBusy ? "验活中…" : "一键验活") {
+                            vm.verifyAllIboxAccounts()
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(vm.iboxAccountsBusy || vm.iboxAccounts.isEmpty)
+                    }
+                    Toggle("进 H5 时同时设为当前", isOn: Binding(
+                        get: { vm.iboxH5BindSession },
+                        set: { vm.setIboxH5BindSession($0) }
+                    ))
+                    .font(.caption)
+                    if addExpanded || (!vm.iboxLoggedIn && vm.iboxAccounts.isEmpty) {
+                        IboxLoginCard()
+                            .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
+                    }
+                    if vm.iboxAccounts.isEmpty {
+                        Text("暂无账号 · 点「加号」短信登录或粘贴 Token")
+                            .font(.caption)
+                            .foregroundStyle(Palette.textMuted)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 20)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12)
+                                    .stroke(Palette.hairline, lineWidth: 1)
+                            )
+                    }
+                    ForEach(vm.iboxAccounts) { a in
+                        IboxAccountTileView(
+                            account: a,
+                            busy: vm.iboxAccountsBusy,
+                            onSetCurrent: { vm.switchIboxAccount(a.id) },
+                            onOpenH5: {
+                                if vm.iboxH5BindSession { vm.switchIboxAccount(a.id) }
+                                h5Launch = AccountH5Launch(
+                                    token: a.token,
+                                    deviceId: a.deviceId,
+                                    uid: a.uid
+                                )
+                            },
+                            onSettings: {
+                                settingsAcc = a
+                                editNote = a.note
+                                editPay = a.payPassword
+                                editConsign = a.consignPassword
+                            },
+                            onVerify: { vm.verifyIboxAccount(a.id) },
+                            onClearIssue: { vm.clearIboxAccountIssue(a.id) },
+                            onExit: { vm.deleteIboxAccount(a.id) }
+                        )
+                        .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                    }
+                    if vm.iboxLoggedIn {
+                        Button("复制当前 Token") { UIPasteboard.general.string = vm.iboxToken }
+                        Button("退出当前号", role: .destructive) { vm.clearIbox() }
+                    }
+                } header: {
+                    Text("iBox 账号池")
+                }
+                Section("NewBee 账号") {
+                    if vm.nbLoggedIn {
+                        Text(vm.nbMobile.isEmpty ? "已登录" : vm.nbMobile)
+                        Button("复制 Token") { UIPasteboard.general.string = vm.nbToken }
+                        Button("退出 NewBee", role: .destructive) { vm.clearNb() }
+                    } else {
+                        NavigationLink("登录 NewBee") { NbLoginScreen() }
+                    }
+                }
+            }
+            .navigationTitle("上号")
+            .navigationBarTitleDisplayMode(.large)
+            .onAppear { vm.refreshIboxAccounts() }
+            .sheet(item: $settingsAcc) { acc in
+                NavigationStack {
+                    Form {
+                        TextField("备注名", text: $editNote)
+                        SecureField("支付密码（捡漏等）", text: $editPay)
+                        SecureField("寄售密码", text: $editConsign)
+                    }
+                    .navigationTitle("账号设置")
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("取消") { settingsAcc = nil }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("保存") {
+                                vm.patchIboxAccount(
+                                    id: acc.id,
+                                    note: editNote,
+                                    payPassword: editPay,
+                                    consignPassword: editConsign
+                                )
+                                settingsAcc = nil
+                            }
+                        }
+                    }
+                }
+            }
+            .fullScreenCover(item: $h5Launch) { launch in
+                OfficialH5View(
+                    onBackToTech: { h5Launch = nil },
+                    token: launch.token,
+                    refreshToken: "",
+                    deviceId: launch.deviceId.isEmpty ? IboxClient.makeDeviceId(launch.token) : launch.deviceId,
+                    uid: launch.uid > 0 ? launch.uid : (JwtUtil.uid(launch.token) ?? 0)
+                )
+                .environmentObject(vm)
+                .environmentObject(TaskRunner.shared)
+            }
+        }
+    }
+}
+
+struct ProfileScreen: View {
+    @EnvironmentObject var vm: AppViewModel
 
     var body: some View {
         NavigationStack {
@@ -547,83 +695,14 @@ struct ProfileScreen: View {
                 Text("抢购 \(vm.presaleQuota.unlimited ? "不限" : "\(vm.presaleQuota.remaining)/\(vm.presaleQuota.limit)")")
                 Text("公告 \(vm.announceQuota.unlimited ? "不限" : "\(vm.announceQuota.remaining)/\(vm.announceQuota.limit)")")
             }
-            Section("iBox 账号池") {
-                if !vm.iboxAccountMsg.isEmpty {
-                    Text(vm.iboxAccountMsg).font(.caption).foregroundStyle(.secondary)
-                }
-                HStack {
-                    Button(addExpanded ? "收起加号" : "加号") { addExpanded.toggle() }
-                    Spacer()
-                    Button(vm.iboxAccountsBusy ? "验活中…" : "一键验活") {
-                        vm.verifyAllIboxAccounts()
-                    }
-                    .disabled(vm.iboxAccountsBusy || vm.iboxAccounts.isEmpty)
-                }
-                Toggle("进 H5 时同时设为当前", isOn: Binding(
-                    get: { vm.iboxH5BindSession },
-                    set: { vm.setIboxH5BindSession($0) }
-                ))
-                .font(.caption)
-                if addExpanded || (!vm.iboxLoggedIn && vm.iboxAccounts.isEmpty) {
-                    IboxLoginCard()
-                        .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
-                }
-                if vm.iboxAccounts.isEmpty {
-                    Text("暂无账号，请加号登录或粘贴 Token")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(vm.iboxAccounts) { a in
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Circle()
-                                .fill(aliveColor(a.alive))
-                                .frame(width: 8, height: 8)
-                            Text(a.note.isEmpty ? IboxAccountStore.defaultNote(phone: a.phone, uid: a.uid) : a.note)
-                                .font(.subheadline.weight(.medium))
-                            if a.active {
-                                Text("当前").font(.caption2).foregroundStyle(.secondary)
-                            }
-                        }
-                        Text(accountSubline(a)).font(.caption2).foregroundStyle(.secondary)
-                        HStack(spacing: 8) {
-                            Button("设为当前") { vm.switchIboxAccount(a.id) }
-                                .disabled(a.active || vm.iboxAccountsBusy)
-                            Button("进 H5") {
-                                if vm.iboxH5BindSession { vm.switchIboxAccount(a.id) }
-                                h5Launch = AccountH5Launch(
-                                    token: a.token,
-                                    deviceId: a.deviceId,
-                                    uid: a.uid
-                                )
-                            }
-                            Button("设置") {
-                                settingsAcc = a
-                                editNote = a.note
-                                editPay = a.payPassword
-                                editConsign = a.consignPassword
-                            }
-                            Button("验活") { vm.verifyIboxAccount(a.id) }
-                                .disabled(vm.iboxAccountsBusy)
-                            Button("删除", role: .destructive) { vm.deleteIboxAccount(a.id) }
-                        }
-                        .font(.caption)
-                    }
-                    .padding(.vertical, 2)
-                }
-                if vm.iboxLoggedIn {
-                    Button("复制当前 Token") { UIPasteboard.general.string = vm.iboxToken }
-                    Button("退出当前号", role: .destructive) { vm.clearIbox() }
-                }
-            }
-            Section("NewBee 账号") {
-                if vm.nbLoggedIn {
-                    Text(vm.nbMobile.isEmpty ? "已登录" : vm.nbMobile)
-                    Button("复制 Token") { UIPasteboard.general.string = vm.nbToken }
-                    Button("退出 NewBee", role: .destructive) { vm.clearNb() }
-                } else {
-                    NavigationLink("登录 NewBee") { NbLoginScreen() }
-                }
+            Section("账号") {
+                Text("iBox / NewBee 登录与号池请到底部「上号」")
+                    .font(.caption)
+                    .foregroundStyle(Palette.textMuted)
+                Text(iboxStatusHint)
+                    .font(.subheadline)
+                Text(nbStatusHint)
+                    .font(.subheadline)
             }
             Section("ibPro 账号") {
                 if vm.ibLoggedIn {
@@ -671,57 +750,7 @@ struct ProfileScreen: View {
         }
         .navigationTitle("我的")
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(item: $settingsAcc) { acc in
-            NavigationStack {
-                Form {
-                    TextField("备注名", text: $editNote)
-                    SecureField("支付密码（捡漏等）", text: $editPay)
-                    SecureField("寄售密码", text: $editConsign)
-                }
-                .navigationTitle("账号设置")
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") { settingsAcc = nil }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("保存") {
-                            vm.patchIboxAccount(
-                                id: acc.id,
-                                note: editNote,
-                                payPassword: editPay,
-                                consignPassword: editConsign
-                            )
-                            settingsAcc = nil
-                        }
-                    }
-                }
-            }
         }
-        .fullScreenCover(item: $h5Launch) { launch in
-            OfficialH5View(
-                onBackToTech: { h5Launch = nil },
-                token: launch.token,
-                refreshToken: "",
-                deviceId: launch.deviceId.isEmpty ? IboxClient.makeDeviceId(launch.token) : launch.deviceId,
-                uid: launch.uid > 0 ? launch.uid : (JwtUtil.uid(launch.token) ?? 0)
-            )
-            .environmentObject(vm)
-            .environmentObject(TaskRunner.shared)
-        }
-        }
-    }
-
-    private func aliveColor(_ alive: Bool?) -> Color {
-        if alive == true { return Color.green }
-        if alive == false { return Color.red }
-        return Color.gray.opacity(0.5)
-    }
-
-    private func accountSubline(_ a: IboxAccount) -> String {
-        var parts: [String] = []
-        if a.uid > 0 { parts.append("UID \(a.uid)") }
-        if !a.phone.isEmpty { parts.append(a.phone) }
-        return parts.joined(separator: " · ")
     }
 
     private var vipLabel: String {
@@ -730,6 +759,183 @@ struct ProfileScreen: View {
         if vm.isMonthVip { return "月卡 VIP" }
         if vm.isVip { return "VIP" }
         return "免费用户"
+    }
+
+    private var iboxStatusHint: String {
+        if vm.iboxLoggedIn {
+            let uid = JwtUtil.uid(vm.iboxToken).map { "UID \($0)" } ?? "已登"
+            return vm.iboxPhone.isEmpty ? "iBox 已登 \(uid)" : "iBox 已登 \(uid) · \(vm.iboxPhone)"
+        }
+        return "iBox 未登录"
+    }
+
+    private var nbStatusHint: String {
+        if vm.nbLoggedIn {
+            return "NB 已登 " + (vm.nbMobile.isEmpty ? "OK" : vm.nbMobile)
+        }
+        return "NB 未登录"
+    }
+}
+
+// MARK: - Account tile（对齐 APK 号池描边卡）
+
+private struct IboxAccountTileView: View {
+    let account: IboxAccount
+    let busy: Bool
+    let onSetCurrent: () -> Void
+    let onOpenH5: () -> Void
+    let onSettings: () -> Void
+    let onVerify: () -> Void
+    let onClearIssue: () -> Void
+    let onExit: () -> Void
+
+    private var hasIssue: Bool { !account.issueHint.isEmpty }
+    private var title: String {
+        account.note.isEmpty ? account.displayLabel() : account.note
+    }
+    private var aliveColor: Color {
+        if hasIssue { return Palette.danger }
+        if account.alive == true { return Palette.success }
+        if account.alive == false { return Palette.danger }
+        return Palette.textMuted
+    }
+    private var aliveLabel: String {
+        if hasIssue { return "异常" }
+        if account.alive == true { return "存活" }
+        if account.alive == false { return "失效" }
+        return "未验"
+    }
+    private var borderColor: Color {
+        if hasIssue { return Palette.danger }
+        if account.active { return Palette.brand }
+        return Palette.hairline
+    }
+    private var bg: Color {
+        if hasIssue { return Palette.dangerSoft }
+        if account.active { return Palette.surface }
+        return Palette.bg
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Rectangle()
+                .fill(hasIssue ? Palette.danger : (account.active ? Palette.brand : Palette.hairline))
+                .frame(width: 4)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Circle().fill(aliveColor).frame(width: 8, height: 8)
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Palette.textPrimary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    chip(aliveLabel, fg: aliveColor, bg: aliveColor.opacity(0.12))
+                }
+                HStack(spacing: 6) {
+                    if account.active {
+                        chip("当前", fg: Palette.onBrand, bg: Palette.brand)
+                    }
+                    if account.isTokenLogin() {
+                        chip("Token登录", fg: Palette.warning, bg: Palette.warningSoft)
+                    }
+                    Text(subline)
+                        .font(.caption2)
+                        .foregroundStyle(Palette.textSecondary)
+                        .lineLimit(1)
+                }
+                HStack(spacing: 6) {
+                    metaChip(account.payPassword.isEmpty ? "支付✗" : "支付✓", ok: !account.payPassword.isEmpty)
+                    metaChip(account.consignPassword.isEmpty ? "寄售✗" : "寄售✓", ok: !account.consignPassword.isEmpty)
+                }
+                if hasIssue {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(account.issueHint)
+                            .font(.caption)
+                            .foregroundStyle(Palette.danger)
+                            .fontWeight(.medium)
+                        Text("到「设置」改支付/寄售密码后点「已修复」")
+                            .font(.caption2)
+                            .foregroundStyle(Palette.danger)
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.white.opacity(0.55))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(Palette.danger.opacity(0.35), lineWidth: 1)
+                    )
+                }
+                Divider().overlay(Palette.hairline)
+                HStack(spacing: 6) {
+                    action("设为当前", enabled: !account.active && !busy, onSetCurrent)
+                    action("进 H5", enabled: true, onOpenH5)
+                    action("设置", enabled: true, onSettings)
+                }
+                HStack(spacing: 6) {
+                    action("验活", enabled: !busy, onVerify)
+                    if hasIssue {
+                        action("已修复", enabled: true, onClearIssue)
+                    }
+                    action("退出该账号", enabled: !busy, onExit, danger: true)
+                }
+            }
+            .padding(12)
+        }
+        .background(bg)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(borderColor, lineWidth: (account.active || hasIssue) ? 1.5 : 1)
+        )
+    }
+
+    private var subline: String {
+        if account.isTokenLogin() {
+            return account.uid > 0 ? "UID \(account.uid)" : account.displayLabel()
+        }
+        var parts: [String] = []
+        if !account.phone.isEmpty { parts.append(account.phone) }
+        if account.uid > 0 { parts.append("UID \(account.uid)") }
+        return parts.isEmpty ? account.displayLabel() : parts.joined(separator: " · ")
+    }
+
+    private func chip(_ text: String, fg: Color, bg: Color) -> some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(fg)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(bg)
+            .clipShape(Capsule())
+    }
+
+    private func metaChip(_ text: String, ok: Bool) -> some View {
+        Text(text)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(ok ? Palette.success : Palette.danger)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(ok ? Palette.successSoft : Palette.dangerSoft)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke((ok ? Palette.success : Palette.danger).opacity(0.35), lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func action(
+        _ title: String,
+        enabled: Bool,
+        _ handler: @escaping () -> Void,
+        danger: Bool = false
+    ) -> some View {
+        Button(title, action: handler)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(danger ? Palette.danger : Palette.textPrimary)
+            .disabled(!enabled)
+            .buttonStyle(.bordered)
+            .tint(danger ? Palette.danger : Palette.brand)
+            .controlSize(.small)
     }
 }
 
@@ -743,6 +949,7 @@ struct ModePane: View {
                 Group {
                     switch vm.techMode {
                     case .seg_snipe: SegSnipePane()
+                    case .ring: RingPane()
                     case .recommend_lock: RecommendLockPane()
                     case .announce: AnnouncePane()
                     case .synth: SynthPane()
@@ -1092,6 +1299,160 @@ struct BuyPane: View {
                     onStop: { runner.stop(.buy) }
                 )
             }
+        }
+    }
+}
+
+struct RingPane: View {
+    @EnvironmentObject var vm: AppViewModel
+    @EnvironmentObject var runner: TaskRunner
+    @State private var showGuide = true
+    private var pool: [IboxAccount] { vm.iboxAccounts.isEmpty ? [] : vm.iboxAccounts }
+    private var targetN: Int { max(1, Int(vm.ringTargetBuys) ?? 1) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("账号池全员(≤20) · 固定价×1 · 买家计次")
+                    .font(.caption2)
+                    .foregroundStyle(Palette.textMuted)
+                Spacer()
+                Button("操作说明") { showGuide = true }
+                    .font(.caption)
+            }
+            if vm.ringGid <= 0 {
+                CollSearchBox(
+                    query: Binding(get: { vm.collSearch }, set: { vm.searchColl($0) }),
+                    hits: vm.collHits,
+                    label: "搜索藏品",
+                    onPick: { vm.pickColl($0, target: "ring") },
+                    onFetchRecent: { vm.fetchRecentCollections(reset: true) },
+                    onLoadMoreRecent: { vm.fetchRecentCollections(reset: false) },
+                    recentLoading: vm.collRecentLoading,
+                    recentHasMore: vm.collRecentHasMore,
+                    searchMode: vm.collSearchMode
+                )
+            } else {
+                PickedBar(title: vm.ringCname, subtitle: "GID \(vm.ringGid)", onClear: { vm.clearRingSelection() })
+                TextField("求购价 ¥（固定）", text: $vm.ringPrice)
+                    .keyboardType(.decimalPad)
+                    .fieldStyle()
+                    .disabled(runner.isRunning(.ring))
+                TextField("每号买入次数 N", text: $vm.ringTargetBuys)
+                    .keyboardType(.numberPad)
+                    .fieldStyle()
+                    .disabled(runner.isRunning(.ring))
+                Text("数量 ×1（固定）").font(.caption).foregroundStyle(Palette.textMuted)
+
+                Text("账号就绪").font(.subheadline.weight(.semibold))
+                if pool.isEmpty {
+                    Text("暂无账号池，请到「上号」加号并填支付/寄售密码")
+                        .font(.caption)
+                        .foregroundStyle(Palette.danger)
+                } else {
+                    ForEach(pool.prefix(20)) { a in
+                        let key = a.slotKey()
+                        let hold = vm.ringHoldCounts[key]
+                        let bought = vm.ringBuyCounts[key] ?? 0
+                        let payOk = !a.payPassword.isEmpty
+                        let consignOk = !a.consignPassword.isEmpty
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(a.displayLabel() + (a.isTokenLogin() ? " · Token" : ""))
+                                .font(.caption.weight(.medium))
+                            Text(
+                                "支付\(payOk ? "✓" : "✗")  寄售\(consignOk ? "✓" : "✗")  持仓\(hold.map(String.init) ?? "-")  已买\(bought)/\(targetN)"
+                            )
+                            .font(.caption2)
+                            .foregroundStyle(payOk && consignOk ? Palette.textSecondary : Palette.danger)
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(Palette.hairline, lineWidth: 1)
+                        )
+                    }
+                    if pool.count > 20 {
+                        Text("已截断：本功能最多 20 号").font(.caption2).foregroundStyle(Palette.danger)
+                    }
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        filterChip("全部日志", selected: vm.ringLogFilter.isEmpty) {
+                            vm.ringLogFilter = ""
+                        }
+                        ForEach(pool.prefix(20)) { a in
+                            let label = a.displayLabel()
+                            filterChip(label, selected: vm.ringLogFilter == label) {
+                                vm.ringLogFilter = label
+                            }
+                        }
+                    }
+                }
+
+                Button {
+                    vm.probeRingHoldings()
+                } label: {
+                    Text(vm.ringProbing ? "探测中…" : "一键检测持仓")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .disabled(runner.isRunning(.ring) || vm.ringProbing || vm.ringGid <= 0)
+
+                StopStartButton(
+                    running: runner.isRunning(.ring),
+                    startTitle: "开始求购互刷",
+                    stopTitle: "停止求购互刷",
+                    enabled: vm.isVip,
+                    onStart: { vm.startRing() },
+                    onStop: { runner.stop(.ring) }
+                )
+            }
+        }
+        .onAppear { vm.refreshIboxAccounts() }
+        .sheet(isPresented: $showGuide) {
+            NavigationStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        ringGuideStep("1. 准备账号", "到「上号」加好 2～20 个号，每个号都要填支付密码 + 寄售密码。")
+                        ringGuideStep("2. 选藏品与参数", "搜索并选中藏品 → 填固定求购价 → 填每号买入次数 N。数量固定 ×1。")
+                        ringGuideStep("3. 先检测持仓", "点「一键检测持仓」。至少要有一个号手里有货，才能开刷。")
+                        ringGuideStep("4. 开始互刷", "有货号顶求购(价×1) → 买家自动付 → 持仓卖给这笔求购。")
+                        ringGuideStep("5. 异常会立刻停", "支付/寄售密码错或交易原生报错时，会标红该号并马上停任务。")
+                        ringGuideStep("6. 看过程", "下方日志可看过程；改完密码点「已修复」后再重跑。")
+                    }
+                    .padding()
+                }
+                .navigationTitle("求购互刷 · 怎么用")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("知道了") { showGuide = false }
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
+        }
+    }
+
+    private func filterChip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption2)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(selected ? Palette.brand : Palette.surfaceMuted)
+                .foregroundStyle(selected ? Palette.onBrand : Palette.textSecondary)
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func ringGuideStep(_ title: String, _ body: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(Palette.textPrimary)
+            Text(body).font(.caption).foregroundStyle(Palette.textMuted)
         }
     }
 }

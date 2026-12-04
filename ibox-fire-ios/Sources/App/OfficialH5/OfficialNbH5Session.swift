@@ -29,15 +29,19 @@ final class OfficialNbH5Session: NSObject, ObservableObject {
             status = "缺少 NewBee Token"
             return
         }
-        token = t
+        // 换号：先清缓存，避免进到上一号页面
+        if !token.isEmpty, token != t, webView != nil {
+            tearDown()
+        }
         self.uid = uid
-        if let wv = webView {
+        if let wv = webView, token == t {
             inject(into: wv)
             navigate(path: Self.marketPath, label: "市场")
             hasCache = true
             status = "复用 NbH5 · \(lastNav)"
             return
         }
+        token = t
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .default()
         cfg.defaultWebpagePreferences.allowsContentJavaScript = true
@@ -56,11 +60,16 @@ final class OfficialNbH5Session: NSObject, ObservableObject {
         webView?.stopLoading()
         webView?.navigationDelegate = nil
         webView?.uiDelegate = nil
+        webView?.loadHTMLString("", baseURL: nil)
         webView = nil
         hasCache = false
         status = "已清除 NbH5 缓存"
         token = ""
         uid = ""
+        // 换号时清 Cookie / 本地存储，避免进到上一号缓存页
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        let since = Date(timeIntervalSince1970: 0)
+        WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: since) { }
     }
 
     func navigate(path: String, label: String) {

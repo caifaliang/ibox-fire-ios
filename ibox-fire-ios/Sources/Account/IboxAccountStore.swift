@@ -15,7 +15,10 @@ final class IboxAccountStore {
         guard let data = defaults.data(forKey: key),
               let list = try? JSONDecoder().decode([IboxAccount].self, from: data)
         else { return [] }
-        return list.filter { !$0.token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let filtered = list.filter { !$0.token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let fixed = Self.repairDuplicatePhones(filtered)
+        if fixed != filtered { save(fixed) }
+        return fixed
     }
 
     func save(_ list: [IboxAccount]) {
@@ -32,16 +35,26 @@ final class IboxAccountStore {
         let merged: IboxAccount
         if let idx {
             let old = cur[idx]
+            let phone: String
+            if acc.loginVia.lowercased() == "token" {
+                phone = acc.phone
+            } else if !acc.phone.isEmpty {
+                phone = acc.phone
+            } else {
+                phone = old.phone
+            }
             merged = IboxAccount(
                 id: old.id,
                 token: acc.token,
                 uid: acc.uid > 0 ? acc.uid : old.uid,
-                phone: acc.phone.isEmpty ? old.phone : acc.phone,
+                phone: phone,
                 note: acc.note.isEmpty ? old.note : acc.note,
                 deviceId: acc.deviceId.isEmpty ? old.deviceId : acc.deviceId,
                 payPassword: acc.payPassword.isEmpty ? old.payPassword : acc.payPassword,
                 consignPassword: acc.consignPassword.isEmpty ? old.consignPassword : acc.consignPassword,
+                loginVia: acc.loginVia.isEmpty ? old.loginVia : acc.loginVia,
                 alive: acc.alive ?? old.alive,
+                issueHint: acc.issueHint.isEmpty ? old.issueHint : acc.issueHint,
                 updatedAt: Date().timeIntervalSince1970,
                 active: acc.active || old.active
             )
@@ -56,7 +69,9 @@ final class IboxAccountStore {
                 deviceId: acc.deviceId,
                 payPassword: acc.payPassword,
                 consignPassword: acc.consignPassword,
+                loginVia: acc.loginVia,
                 alive: acc.alive,
+                issueHint: acc.issueHint,
                 updatedAt: Date().timeIntervalSince1970,
                 active: acc.active
             )
@@ -103,8 +118,35 @@ final class IboxAccountStore {
     static func defaultNote(phone: String, uid: Int64) -> String {
         let p = phone.filter { !$0.isWhitespace }
         if p.count >= 4 { return "尾号\(String(p.suffix(4)))" }
-        if uid > 0 { return "uid \(uid)" }
-        return "未命名"
+        if uid > 0 { return "Token登录 · UID \(uid)" }
+        return "Token登录"
+    }
+
+    /// 修复：Token 号误继承上一号手机号后，多号同 phone、不同 uid。
+    static func repairDuplicatePhones(_ list: [IboxAccount]) -> [IboxAccount] {
+        let groups = Dictionary(grouping: list.filter { !$0.phone.isEmpty }, by: \.phone)
+            .filter { Set($0.value.map(\.uid)).count > 1 }
+        guard !groups.isEmpty else { return list }
+        var clearIds = Set<String>()
+        for group in groups.values {
+            let keeper = group.min(by: { $0.updatedAt < $1.updatedAt })?.id
+            for a in group where a.id != keeper {
+                clearIds.insert(a.id)
+            }
+        }
+        guard !clearIds.isEmpty else { return list }
+        return list.map { a in
+            guard clearIds.contains(a.id) else { return a }
+            var n = a
+            n.phone = ""
+            if n.loginVia.isEmpty { n.loginVia = "token" }
+            if n.note.localizedCaseInsensitiveContains("Token") {
+                // keep
+            } else if n.note.isEmpty || n.note.hasPrefix("尾号") {
+                n.note = defaultNote(phone: "", uid: n.uid)
+            }
+            return n
+        }
     }
 }
 

@@ -42,11 +42,20 @@ struct ShellHost: View {
                         PacangHost()
                     case .tech:
                         techBody
+                    case .accounts:
+                        AccountsScreen()
                     case .running:
-                        RunningJobsPage {
-                            shellTab = .tech
-                            showHub = true
-                        }
+                        RunningJobsPage(
+                            onGoTech: {
+                                shellTab = .tech
+                                showHub = true
+                            },
+                            onOpen: { mode in
+                                shellTab = .tech
+                                showHub = false
+                                vm.openTechMode(mode)
+                            }
+                        )
                     case .officialH5:
                         OfficialH5ParkPage(
                             iboxLoggedIn: vm.iboxLoggedIn,
@@ -214,6 +223,9 @@ struct ShellHost: View {
         case .tech:
             shellTab = .tech
             showHub = true
+        case .accounts:
+            shellTab = .accounts
+            vm.refreshIboxAccounts()
         case .running:
             shellTab = .running
         case .officialH5:

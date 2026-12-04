@@ -7,6 +7,7 @@ enum TaskKind: String {
     case nbSynth = "nb_synth"
     case segSnipe = "seg_snipe"
     case recommendLock = "recommend_lock"
+    case ring = "ring"
     case marketPush = "market_push"
     case priceAlert = "price_alert"
     case announcePush = "announce_push"

@@ -172,6 +172,10 @@ final class OfficialH5Session: NSObject, ObservableObject {
         verifyStarted = false
         status = "未启动"
         progress = 0
+        // 换号时清 Cookie / 本地存储，避免进到上一号缓存页
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        let since = Date(timeIntervalSince1970: 0)
+        WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: since) { }
     }
 
     /// 藏品详情等 Flutter 路由优先页内后退；无法后退时回调 false。

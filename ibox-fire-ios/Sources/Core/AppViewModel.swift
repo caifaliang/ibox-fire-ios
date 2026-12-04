@@ -19,7 +19,7 @@ enum FeatureCat: String, CaseIterable, Identifiable {
 }
 
 enum TechMode: String, CaseIterable, Identifiable {
-    case seg_snipe, recommend_lock, announce, synth, presale, buy, sell, precision, batch, sweep
+    case seg_snipe, ring, recommend_lock, announce, synth, presale, buy, sell, precision, batch, sweep
     case query_purchase, query_consignment, holdings, query
     case price_alert, market_push, announce_push, discover_push
     case nb_presale, nb_synth, nb_snipe
@@ -30,6 +30,7 @@ enum TechMode: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .seg_snipe: return "全盘捡漏"
+        case .ring: return "求购互刷"
         case .recommend_lock: return "推荐锁定"
         case .announce: return "公告锁定"
         case .synth: return "抢合"
@@ -66,10 +67,11 @@ enum TechMode: String, CaseIterable, Identifiable {
         default: return .tech
         }
     }
-    /// 日志桶：查求购/查挂单共用 query
+    /// 日志桶：查求购/查挂单共用 query；价格预警/全图推送共用 push_watch
     var logKey: String {
         switch self {
         case .query_purchase, .query_consignment: return TechMode.query.rawValue
+        case .market_push, .price_alert: return "push_watch"
         default: return rawValue
         }
     }
@@ -92,6 +94,7 @@ enum TechMode: String, CaseIterable, Identifiable {
         case .ib_query: return .ibQuery
         case .sweep: return .sweep
         case .seg_snipe: return .segSnipe
+        case .ring: return .ring
         case .recommend_lock: return .recommendLock
         case .market_push, .price_alert: return .marketPush
         case .announce_push: return .announcePush
@@ -256,6 +259,15 @@ final class AppViewModel: ObservableObject {
     @Published var sellFireM = 0
     @Published var sellFireS = 0
 
+    @Published var ringGid: Int64 = 0
+    @Published var ringCname = ""
+    @Published var ringPrice = ""
+    @Published var ringTargetBuys = "2"
+    @Published var ringHoldCounts: [String: Int] = [:]
+    @Published var ringBuyCounts: [String: Int] = [:]
+    @Published var ringProbing = false
+    @Published var ringLogFilter = ""
+
     @Published var precisionGid: Int64 = 0
     @Published var precisionCname = ""
     @Published var precisionOrders: [PrecisionOrder] = []
@@ -408,6 +420,8 @@ final class AppViewModel: ObservableObject {
 
     @Published var proxyExtractUrl = ""
     @Published var modeLogs: [String: [LogLine]] = [:]
+    /// 全局历史操作日志（落盘，最新在前）
+    @Published var opsLogs: [OpsLogEntry] = []
     @Published var logExpanded = false
     @Published var vipPreviewBanner = true
 
@@ -473,6 +487,7 @@ final class AppViewModel: ObservableObject {
             Task { await onIboxReady() }
         }
         hydrateIboxAccounts()
+        ensureOpsLogsLoaded()
         if let t = prefs.string(forKey: kNb), !t.isEmpty {
             nbToken = t
             nbLoggedIn = true
@@ -544,7 +559,7 @@ final class AppViewModel: ObservableObject {
     var canAnnounce: Bool { siteUser?.isAdmin == true || isYearVip || isMonthVip || siteUser?.isVip == true }
 
     static let techTabs: [TechMode] = [
-        .seg_snipe, .recommend_lock, .announce, .buy, .batch, .sell, .synth, .presale, .sweep, .precision
+        .seg_snipe, .ring, .announce, .buy, .batch, .sell, .synth, .presale, .sweep, .precision, .recommend_lock
     ]
     static let queryTabs: [TechMode] = [.query_purchase, .query_consignment, .holdings]
     static let pushTabs: [TechMode] = [.price_alert, .market_push, .announce_push, .discover_push]
@@ -567,10 +582,16 @@ final class AppViewModel: ObservableObject {
     func appendLog(_ msg: String, type: String = "info", mode: TechMode? = nil) {
         let m = mode ?? techMode
         let key = m.logKey
+        let time = bjTimeString()
+        let line = "[\(time)] \(msg)"
         var list = modeLogs[key] ?? []
-        list.insert(LogLine(time: bjTimeString(), msg: msg, type: type), at: 0)
-        if list.count > 300 { list = Array(list.prefix(300)) }
+        list.insert(LogLine(time: time, msg: msg, type: type), at: 0)
+        let cap = key == "ring" ? 2000 : 500
+        if list.count > cap { list = Array(list.prefix(cap)) }
         modeLogs[key] = list
+        OpsLogStore.append(mode: key, line: line)
+        let entry = OpsLogEntry(mode: key, line: line, at: Int64(Date().timeIntervalSince1970 * 1000))
+        opsLogs = ([entry] + opsLogs).prefix(OpsLogStore.maxLines).map { $0 }
         if key == techMode.logKey && runner.isRunning(techMode.taskKind) {
             logExpanded = true
         }
@@ -578,6 +599,57 @@ final class AppViewModel: ObservableObject {
         Haptics.fromLog(msg: msg, type: type)
         // 通知栏成功弹窗（对齐 Android SuccessNotifier）
         SuccessNotifier.onLog(kind: m.rawValue, msg: msg)
+    }
+
+    func ensureOpsLogsLoaded() {
+        opsLogs = OpsLogStore.load()
+    }
+
+    /// filter: `__all__` / `__live__` / mode key
+    func clearOpsLogs(_ filter: String = "__all__") {
+        switch filter {
+        case "__all__", "":
+            OpsLogStore.clear()
+            opsLogs = []
+            modeLogs = [:]
+        case "__live__":
+            // 对齐 APK：运行中各桶清盘 + 内存
+            let live = Set(runner.runningKinds.map { ShellLogKeys.normalize($0) })
+            for key in live {
+                OpsLogStore.clearMode(key)
+                modeLogs[key] = []
+            }
+            opsLogs = OpsLogStore.load()
+        default:
+            let m = ShellLogKeys.normalize(filter)
+            OpsLogStore.clearMode(m)
+            modeLogs[m] = []
+            opsLogs = OpsLogStore.load()
+        }
+    }
+
+    func opsLogsText(_ entries: [OpsLogEntry]? = nil) -> String {
+        let list = entries ?? opsLogs
+        return list.map { e in
+            let name = FeatureCatalog.labelOf(e.mode)
+            let label = name.isEmpty ? e.mode : name
+            return "[\(label)] \(e.line)"
+        }.joined(separator: "\n")
+    }
+
+    func openTechMode(_ modeKey: String) {
+        let key = ShellLogKeys.normalize(modeKey)
+        let raw = key == "push_watch" ? "market_push" : key
+        if let mode = TechMode(rawValue: raw) {
+            techMode = mode
+            onTechModeChanged(mode)
+            return
+        }
+        // TaskKind raw may differ (seg_snipe etc. already match TechMode)
+        if let mode = TechMode.allCases.first(where: { $0.logKey == key || $0.rawValue == modeKey }) {
+            techMode = mode
+            onTechModeChanged(mode)
+        }
     }
 
     var successNotifyEnabled: Bool {
@@ -589,7 +661,7 @@ final class AppViewModel: ObservableObject {
     }
 
     func clearLogs(_ mode: TechMode? = nil) {
-        modeLogs[(mode ?? techMode).logKey] = []
+        clearOpsLogs((mode ?? techMode).logKey)
     }
 
     func logsText(_ mode: TechMode? = nil) -> String {
@@ -795,10 +867,14 @@ final class AppViewModel: ObservableObject {
                 let (token, uid) = try api.verifyIboxToken(raw)
                 iboxToken = token
                 iboxLoggedIn = true
+                // 禁止沿用上一号手机号：Token 登录本身没有短信手机号
+                iboxPhone = ""
                 iboxLoginError = ""
                 loginLoading = false
                 prefs.set(token, forKey: kIbox)
-                upsertIboxAccountFromSession(uid: uid)
+                prefs.removeObject(forKey: kPhone)
+                upsertIboxAccountFromSession(uid: uid, loginVia: "token")
+                iboxAccountMsg = "Token 登录成功 · UID \(uid)"
                 appendLog("iBox Token 登录 UID=\(uid)", type: "buy")
                 await onIboxReady()
             } catch {
@@ -889,12 +965,14 @@ final class AppViewModel: ObservableObject {
                 let did = api.currentLoginDeviceId()
                 let (token, uid) = try await LocalSailAuth.loginVerify(phone: phone, code: iboxCode, deviceId: did)
                 iboxToken = token
+                iboxPhone = phone
                 iboxLoggedIn = true
                 loginLoading = false
                 prefs.set(token, forKey: kIbox)
                 prefs.set(phone, forKey: kPhone)
-                upsertIboxAccountFromSession(uid: uid)
-                appendLog("iBox 登录成功 UID=\(uid)", type: "buy")
+                upsertIboxAccountFromSession(uid: uid, loginVia: "sms")
+                iboxAccountMsg = "登录成功，已加入号池 · \(phone)"
+                appendLog("iBox 登录成功 \(phone) UID=\(uid)", type: "buy")
                 await onIboxReady()
             } catch {
                 iboxLoginError = error.localizedDescription
@@ -929,6 +1007,10 @@ final class AppViewModel: ObservableObject {
         iboxAccountMsg = ""
     }
 
+    func refreshIboxAccounts() {
+        iboxAccounts = accountStore.load()
+    }
+
     private func hydrateIboxAccounts() {
         var list = accountStore.load()
         let tok = JwtUtil.normalize(iboxToken)
@@ -960,19 +1042,22 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func upsertIboxAccountFromSession(uid: Int64? = nil) {
+    func upsertIboxAccountFromSession(uid: Int64? = nil, loginVia: String = "") {
         let tok = JwtUtil.normalize(iboxToken)
         guard !tok.isEmpty else { return }
         let u = uid ?? JwtUtil.uid(tok) ?? 0
+        let via = loginVia.isEmpty ? (iboxPhone.isEmpty ? "token" : "sms") : loginVia
+        let phone = via == "token" ? "" : iboxPhone
         accountStore.upsert(
             IboxAccount(
                 token: tok,
                 uid: u,
-                phone: iboxPhone,
-                note: IboxAccountStore.defaultNote(phone: iboxPhone, uid: u),
+                phone: phone,
+                note: IboxAccountStore.defaultNote(phone: phone, uid: u),
                 deviceId: api.currentLoginDeviceId(),
                 payPassword: buyPayPwd,
                 consignPassword: consignPwd,
+                loginVia: via,
                 alive: true,
                 active: true
             )
@@ -1001,7 +1086,7 @@ final class AppViewModel: ObservableObject {
         accountStore.setActive(id)
         iboxToken = acc.token
         iboxLoggedIn = !acc.token.isEmpty
-        if !acc.phone.isEmpty { iboxPhone = acc.phone }
+        iboxPhone = acc.isTokenLogin() ? "" : acc.phone
         buyPayPwd = acc.payPassword
         consignPwd = acc.consignPassword
         selectedActivity = nil
@@ -1009,14 +1094,18 @@ final class AppViewModel: ObservableObject {
         precisionSelectedOrder = nil
         precisionSelectedHoldingId = 0
         prefs.set(acc.token, forKey: kIbox)
-        if !acc.phone.isEmpty { prefs.set(acc.phone, forKey: kPhone) }
+        if acc.isTokenLogin() || acc.phone.isEmpty {
+            prefs.removeObject(forKey: kPhone)
+        } else {
+            prefs.set(acc.phone, forKey: kPhone)
+        }
         iboxAccounts = accountStore.load()
-        iboxAccountMsg = "已切换：\(acc.note.isEmpty ? IboxAccountStore.defaultNote(phone: acc.phone, uid: acc.uid) : acc.note)"
+        iboxAccountMsg = "已切换：\(acc.note.isEmpty ? acc.displayLabel() : acc.note)"
     }
 
     func deleteIboxAccount(_ id: String) {
         if iboxFireBusy() {
-            iboxAccountMsg = "请先停止本地任务再删号"
+            iboxAccountMsg = "请先停止本地任务再退出账号"
             return
         }
         let wasActive = accountStore.active()?.id == id
@@ -1026,22 +1115,31 @@ final class AppViewModel: ObservableObject {
         if wasActive {
             if let next = rest.first {
                 switchIboxAccount(next.id)
-                iboxAccountMsg = "已删除并切到：\(next.note.isEmpty ? "uid \(next.uid)" : next.note)"
+                iboxAccountMsg = "已退出并切到：\(next.note.isEmpty ? next.displayLabel() : next.note)"
             } else {
                 clearIboxSessionAndUi()
             }
         } else {
             iboxAccounts = rest
-            iboxAccountMsg = "已删除账号"
+            iboxAccountMsg = "已退出该账号"
         }
     }
 
-    func patchIboxAccount(id: String, note: String? = nil, payPassword: String? = nil, consignPassword: String? = nil) {
+    func patchIboxAccount(
+        id: String,
+        note: String? = nil,
+        payPassword: String? = nil,
+        consignPassword: String? = nil,
+        clearIssue: Bool = false
+    ) {
         accountStore.update(id) {
             var a = $0
+            let payChanged = payPassword != nil && payPassword != a.payPassword
+            let consignChanged = consignPassword != nil && consignPassword != a.consignPassword
             if let note { a.note = note.trimmingCharacters(in: .whitespacesAndNewlines) }
             if let payPassword { a.payPassword = payPassword }
             if let consignPassword { a.consignPassword = consignPassword }
+            if clearIssue || payChanged || consignChanged { a.issueHint = "" }
             return a
         }
         if accountStore.active()?.id == id {
@@ -1050,6 +1148,36 @@ final class AppViewModel: ObservableObject {
         }
         iboxAccounts = accountStore.load()
         iboxAccountMsg = "已保存账号设置"
+    }
+
+    func markIboxAccountIssue(key: String, message: String) {
+        let hint = String(message.prefix(160))
+        let list = accountStore.load()
+        guard let target = list.first(where: {
+            $0.id == key
+                || $0.slotKey() == key
+                || $0.phone == key
+                || $0.displayLabel() == key
+                || ($0.phone.isEmpty ? "uid\($0.uid)" : $0.phone) == key
+        }) else { return }
+        accountStore.update(target.id) {
+            var a = $0
+            a.issueHint = hint
+            return a
+        }
+        iboxAccounts = accountStore.load()
+        iboxAccountMsg = "账号异常 · \(target.displayLabel()) · \(hint) · 请到「上号」改支付/寄售密码"
+        busyMsg = "已因账号异常停止，请先修号"
+    }
+
+    func clearIboxAccountIssue(_ id: String) {
+        accountStore.update(id) {
+            var a = $0
+            a.issueHint = ""
+            return a
+        }
+        iboxAccounts = accountStore.load()
+        iboxAccountMsg = "已清除异常标记"
     }
 
     func setIboxH5BindSession(_ on: Bool) {
@@ -1485,6 +1613,11 @@ final class AppViewModel: ObservableObject {
         switch target {
         case "buy": buyGid = hit.id; buyCname = hit.name
         case "sell": sellGid = hit.id; sellCname = hit.name
+        case "ring":
+            ringGid = hit.id
+            ringCname = hit.name
+            ringHoldCounts = [:]
+            ringBuyCounts = [:]
         case "precision":
             precisionGid = hit.id
             precisionCname = hit.name
@@ -2145,6 +2278,118 @@ final class AppViewModel: ObservableObject {
             Task { @MainActor in self?.appendLog(m, type: m.contains("成功") ? "buy" : "info", mode: .buy) }
         })
         runner.start(kind: .buy, stop: { engine.requestStop() }, keepAlive: true) { _ = await engine.run() }
+    }
+
+    func clearRingSelection() {
+        ringGid = 0
+        ringCname = ""
+        ringHoldCounts = [:]
+        ringBuyCounts = [:]
+    }
+
+    func probeRingHoldings() {
+        let accounts = accountStore.load().filter { !$0.token.isEmpty }
+        if let e = PurchaseRingSelect.validateAccountCount(accounts.count) {
+            appendLog("[全局] \(e)", mode: .ring)
+            return
+        }
+        guard ringGid > 0 else { appendLog("[全局] 请先搜索选择藏品", mode: .ring); return }
+        guard !ringProbing, !runner.isRunning(.ring) else { return }
+        ringProbing = true
+        iboxAccounts = accounts
+        let gid = ringGid
+        Task {
+            var holds: [String: Int] = [:]
+            for a in accounts {
+                let key = a.slotKey()
+                let label = a.displayLabel()
+                appendLog("[\(label)] 探测持仓 GID=\(gid) …", mode: .ring)
+                do {
+                    let n = try await PrecisionBrowse.holdings(token: a.token, groupId: gid).count
+                    holds[key] = n
+                    appendLog("[\(label)] 持仓 \(n) 件", mode: .ring)
+                } catch {
+                    holds[key] = 0
+                    appendLog("[\(label)] 持仓失败: \(String(error.localizedDescription.prefix(80)))", mode: .ring)
+                }
+            }
+            await MainActor.run {
+                self.ringHoldCounts = holds
+                self.ringProbing = false
+                if holds.values.allSatisfy({ $0 <= 0 }) {
+                    self.appendLog("[全局] 全员无该藏品持仓", mode: .ring)
+                } else {
+                    let byId = Dictionary(uniqueKeysWithValues: accounts.map { ($0.slotKey(), $0) })
+                    let line = holds.map { k, v in "\(byId[k]?.displayLabel() ?? k):\(v)" }.joined(separator: " · ")
+                    self.appendLog("[全局] 探测完成 \(line)", mode: .ring)
+                }
+            }
+        }
+    }
+
+    func startRing() {
+        guard requireVip() else { return }
+        let accounts = accountStore.load().filter { !$0.token.isEmpty }
+        let price = Double(ringPrice) ?? 0
+        let n = Int(ringTargetBuys) ?? 0
+        if let err = PurchaseRingSelect.validateReady(accounts: accounts, gid: ringGid, price: price, targetBuys: n) {
+            appendLog("[全局] \(err)", mode: .ring)
+            return
+        }
+        guard guardNotRunning(.ring, prepKey: "ring") else { return }
+        techMode = .ring
+        iboxAccounts = accounts
+        ringBuyCounts = [:]
+        let gid = ringGid
+        let cname = ringCname
+        let cfgAccounts = Array(accounts.prefix(PurchaseRingSelect.maxAccounts))
+        Task {
+            var holds = ringHoldCounts
+            if holds.isEmpty {
+                appendLog("[全局] 启动前探测持仓…", mode: .ring)
+                var map: [String: Int] = [:]
+                for a in cfgAccounts {
+                    let key = a.slotKey()
+                    let label = a.displayLabel()
+                    let cnt = (try? await PrecisionBrowse.holdings(token: a.token, groupId: gid).count) ?? 0
+                    map[key] = cnt
+                    appendLog("[\(label)] 持仓 \(cnt) 件", mode: .ring)
+                }
+                holds = map
+                await MainActor.run { self.ringHoldCounts = map }
+            }
+            if holds.values.allSatisfy({ $0 <= 0 }) {
+                appendLog("[全局] 全员无持仓，无法启动", mode: .ring)
+                return
+            }
+            let engine = PurchaseRingEngine(
+                cfg: PurchaseRingConfig(
+                    accounts: cfgAccounts,
+                    groupId: gid,
+                    collectionName: cname,
+                    price: price,
+                    targetBuys: n,
+                    stepGapMs: 800
+                ),
+                onLog: { [weak self] m in
+                    Task { @MainActor in self?.appendLog(m, mode: .ring) }
+                },
+                onProgress: { [weak self] p in
+                    Task { @MainActor in
+                        self?.ringBuyCounts = p.buyCounts
+                        self?.ringHoldCounts = p.holdCounts
+                    }
+                },
+                onAccountIssue: { [weak self] key, msg in
+                    Task { @MainActor in self?.markIboxAccountIssue(key: key, message: msg) }
+                }
+            )
+            await MainActor.run {
+                self.runner.start(kind: .ring, stop: { engine.requestStop() }, keepAlive: true) {
+                    _ = await engine.run()
+                }
+            }
+        }
     }
 
     func startSell() {

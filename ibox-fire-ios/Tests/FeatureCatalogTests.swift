@@ -5,6 +5,7 @@ final class FeatureCatalogTests: XCTestCase {
     func testIboxTechContainsBuy() {
         let tabs = FeatureCatalog.filterFeatures(platform: "ibox", category: "tech", query: "")
         XCTAssertTrue(tabs.contains(where: { $0.key == "buy" && $0.label == "捡漏" }))
+        XCTAssertTrue(tabs.contains(where: { $0.key == "ring" && $0.label == "求购互刷" }))
         XCTAssertFalse(tabs.contains(where: { $0.key.hasPrefix("ts_") }))
         XCTAssertFalse(tabs.contains(where: { $0.key.hasPrefix("nb_") }))
     }

@@ -1,13 +1,14 @@
 import SwiftUI
 
 enum ShellTab: String, CaseIterable, Identifiable {
-    case pacang, tech, running, officialH5, me
+    case pacang, tech, accounts, running, officialH5, me
     var id: String { rawValue }
     var label: String {
         switch self {
         case .pacang: return "爬仓"
         case .tech: return "科技"
-        case .running: return "进行中"
+        case .accounts: return "上号"
+        case .running: return "日志"
         case .officialH5: return "官方H5"
         case .me: return "我的"
         }

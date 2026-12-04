@@ -49,4 +49,33 @@ final class IboxAccountStoreTests: XCTestCase {
         XCTAssertEqual(a.payPassword, "111111")
         XCTAssertEqual(a.consignPassword, "222222")
     }
+
+    func testTokenLoginDoesNotInheritPhone() {
+        store.upsert(
+            IboxAccount(id: "sms", token: "t-sms", uid: 1, phone: "15363301325", loginVia: "sms")
+        )
+        store.upsert(
+            IboxAccount(
+                id: "tok", token: "t-tok", uid: 99, phone: "", loginVia: "token",
+                note: "Token登录 · UID 99", active: true
+            )
+        )
+        let list = store.load()
+        XCTAssertEqual(list.count, 2)
+        let tok = list.first { $0.uid == 99 }!
+        XCTAssertEqual(tok.phone, "")
+        XCTAssertTrue(tok.isTokenLogin())
+        XCTAssertTrue(tok.displayLabel().contains("Token"))
+    }
+
+    func testRepairClearsDuplicatePhoneOnNewerUid() {
+        let raw = [
+            IboxAccount(id: "a", token: "t1", uid: 1, phone: "15363301325", updatedAt: 1),
+            IboxAccount(id: "b", token: "t2", uid: 2, phone: "15363301325", note: "尾号1325", updatedAt: 9),
+        ]
+        let fixed = IboxAccountStore.repairDuplicatePhones(raw)
+        XCTAssertEqual(fixed.first { $0.id == "a" }?.phone, "15363301325")
+        XCTAssertEqual(fixed.first { $0.id == "b" }?.phone, "")
+        XCTAssertEqual(fixed.first { $0.id == "b" }?.loginVia, "token")
+    }
 }

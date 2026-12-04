@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.17",
-  "build": "27",
-  "ipaUrl": "https://ai.iboxai.top/downloads/ibox-fire.ipa?v=27",
-  "notes": "401 统一提示 token已失效；Token 粘贴自动截取 JWT",
+  "versionName": "1.0.19",
+  "build": "29",
+  "ipaUrl": "https://ai.iboxai.top/downloads/ibox-fire.ipa?v=29",
+  "notes": "求购互刷；底栏上号+日志页；号池 Token/退出/issue；H5 换号清缓存",
   "force": false
 }
