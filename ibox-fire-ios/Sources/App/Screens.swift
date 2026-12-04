@@ -495,8 +495,22 @@ private struct KeepAliveStatusBlock: View {
     }
 }
 
+private struct AccountH5Launch: Identifiable {
+    let id = UUID()
+    let token: String
+    let deviceId: String
+    let uid: Int64
+}
+
 struct ProfileScreen: View {
     @EnvironmentObject var vm: AppViewModel
+    @State private var addExpanded = false
+    @State private var settingsAcc: IboxAccount?
+    @State private var h5Launch: AccountH5Launch?
+    @State private var editNote = ""
+    @State private var editPay = ""
+    @State private var editConsign = ""
+
     var body: some View {
         NavigationStack {
         List {
@@ -533,16 +547,73 @@ struct ProfileScreen: View {
                 Text("抢购 \(vm.presaleQuota.unlimited ? "不限" : "\(vm.presaleQuota.remaining)/\(vm.presaleQuota.limit)")")
                 Text("公告 \(vm.announceQuota.unlimited ? "不限" : "\(vm.announceQuota.remaining)/\(vm.announceQuota.limit)")")
             }
-            Section("iBox 账号") {
-                if vm.iboxLoggedIn {
-                    Text("已登录 uid=\(JwtUtil.uid(vm.iboxToken) ?? 0)")
-                    Button("复制 Token") { UIPasteboard.general.string = vm.iboxToken }
-                    Button("清除 iBox", role: .destructive) { vm.clearIbox() }
-                } else {
-                    // 对齐 APK ProfilePane：未登录直接露出短信/Token 登录卡
+            Section("iBox 账号池") {
+                if !vm.iboxAccountMsg.isEmpty {
+                    Text(vm.iboxAccountMsg).font(.caption).foregroundStyle(.secondary)
+                }
+                HStack {
+                    Button(addExpanded ? "收起加号" : "加号") { addExpanded.toggle() }
+                    Spacer()
+                    Button(vm.iboxAccountsBusy ? "验活中…" : "一键验活") {
+                        vm.verifyAllIboxAccounts()
+                    }
+                    .disabled(vm.iboxAccountsBusy || vm.iboxAccounts.isEmpty)
+                }
+                Toggle("进 H5 时同时设为当前", isOn: Binding(
+                    get: { vm.iboxH5BindSession },
+                    set: { vm.setIboxH5BindSession($0) }
+                ))
+                .font(.caption)
+                if addExpanded || (!vm.iboxLoggedIn && vm.iboxAccounts.isEmpty) {
                     IboxLoginCard()
                         .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
-                        .listRowBackground(Color.clear)
+                }
+                if vm.iboxAccounts.isEmpty {
+                    Text("暂无账号，请加号登录或粘贴 Token")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(vm.iboxAccounts) { a in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Circle()
+                                .fill(aliveColor(a.alive))
+                                .frame(width: 8, height: 8)
+                            Text(a.note.isEmpty ? IboxAccountStore.defaultNote(phone: a.phone, uid: a.uid) : a.note)
+                                .font(.subheadline.weight(.medium))
+                            if a.active {
+                                Text("当前").font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                        Text(accountSubline(a)).font(.caption2).foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            Button("设为当前") { vm.switchIboxAccount(a.id) }
+                                .disabled(a.active || vm.iboxAccountsBusy)
+                            Button("进 H5") {
+                                if vm.iboxH5BindSession { vm.switchIboxAccount(a.id) }
+                                h5Launch = AccountH5Launch(
+                                    token: a.token,
+                                    deviceId: a.deviceId,
+                                    uid: a.uid
+                                )
+                            }
+                            Button("设置") {
+                                settingsAcc = a
+                                editNote = a.note
+                                editPay = a.payPassword
+                                editConsign = a.consignPassword
+                            }
+                            Button("验活") { vm.verifyIboxAccount(a.id) }
+                                .disabled(vm.iboxAccountsBusy)
+                            Button("删除", role: .destructive) { vm.deleteIboxAccount(a.id) }
+                        }
+                        .font(.caption)
+                    }
+                    .padding(.vertical, 2)
+                }
+                if vm.iboxLoggedIn {
+                    Button("复制当前 Token") { UIPasteboard.general.string = vm.iboxToken }
+                    Button("退出当前号", role: .destructive) { vm.clearIbox() }
                 }
             }
             Section("NewBee 账号") {
@@ -600,8 +671,61 @@ struct ProfileScreen: View {
         }
         .navigationTitle("我的")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $settingsAcc) { acc in
+            NavigationStack {
+                Form {
+                    TextField("备注名", text: $editNote)
+                    SecureField("支付密码（捡漏等）", text: $editPay)
+                    SecureField("寄售密码", text: $editConsign)
+                }
+                .navigationTitle("账号设置")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { settingsAcc = nil }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("保存") {
+                            vm.patchIboxAccount(
+                                id: acc.id,
+                                note: editNote,
+                                payPassword: editPay,
+                                consignPassword: editConsign
+                            )
+                            settingsAcc = nil
+                        }
+                    }
+                }
+            }
+        }
+        .fullScreenCover(item: $h5Launch) { launch in
+            OfficialH5View(
+                onBackToTech: { h5Launch = nil },
+                token: launch.token,
+                refreshToken: "",
+                deviceId: launch.deviceId.isEmpty ? IboxClient.makeDeviceId(launch.token) : launch.deviceId,
+                uid: launch.uid > 0 ? launch.uid : (JwtUtil.uid(launch.token) ?? 0)
+            )
+            .environmentObject(vm)
+            .environmentObject(TaskRunner.shared)
+        }
         }
     }
+
+    private func aliveColor(_ alive: Bool?) -> Color {
+        switch alive {
+        case true: return Color.green
+        case false: return Color.red
+        case nil: return Color.gray.opacity(0.5)
+        }
+    }
+
+    private func accountSubline(_ a: IboxAccount) -> String {
+        var parts: [String] = []
+        if a.uid > 0 { parts.append("UID \(a.uid)") }
+        if !a.phone.isEmpty { parts.append(a.phone) }
+        return parts.joined(separator: " · ")
+    }
+
     private var vipLabel: String {
         if vm.siteUser?.isAdmin == true { return "管理员" }
         if vm.isYearVip { return "年卡 VIP" }

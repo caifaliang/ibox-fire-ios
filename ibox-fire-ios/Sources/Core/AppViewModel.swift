@@ -411,7 +411,14 @@ final class AppViewModel: ObservableObject {
     @Published var logExpanded = false
     @Published var vipPreviewBanner = true
 
+    /// iBox 本地账号池
+    @Published var iboxAccounts: [IboxAccount] = []
+    @Published var iboxAccountsBusy = false
+    @Published var iboxAccountMsg = ""
+    @Published var iboxH5BindSession = false
+
     private let prefs = UserDefaults.standard
+    private let accountStore = IboxAccountStore()
     /// 爬仓等 UI 直调；站点 base 随 prefs 可变时请只改这一份
     let api = ApiRepository()
     let runner = TaskRunner.shared
@@ -465,6 +472,7 @@ final class AppViewModel: ObservableObject {
             iboxLoggedIn = true
             Task { await onIboxReady() }
         }
+        hydrateIboxAccounts()
         if let t = prefs.string(forKey: kNb), !t.isEmpty {
             nbToken = t
             nbLoggedIn = true
@@ -790,6 +798,7 @@ final class AppViewModel: ObservableObject {
                 iboxLoginError = ""
                 loginLoading = false
                 prefs.set(token, forKey: kIbox)
+                upsertIboxAccountFromSession(uid: uid)
                 appendLog("iBox Token 登录 UID=\(uid)", type: "buy")
                 await onIboxReady()
             } catch {
@@ -884,6 +893,7 @@ final class AppViewModel: ObservableObject {
                 loginLoading = false
                 prefs.set(token, forKey: kIbox)
                 prefs.set(phone, forKey: kPhone)
+                upsertIboxAccountFromSession(uid: uid)
                 appendLog("iBox 登录成功 UID=\(uid)", type: "buy")
                 await onIboxReady()
             } catch {
@@ -894,13 +904,230 @@ final class AppViewModel: ObservableObject {
     }
 
     func clearIbox() {
+        let curId = accountStore.active()?.id
+            ?? accountStore.load().first(where: { $0.token == JwtUtil.normalize(iboxToken) })?.id
+        if let curId {
+            deleteIboxAccount(curId)
+            return
+        }
+        clearIboxSessionAndUi()
+    }
+
+    private func clearIboxSessionAndUi() {
         iboxLoggedIn = false
         iboxToken = ""
         selectedActivity = nil
         presaleSelected = nil
+        precisionSelectedOrder = nil
+        precisionSelectedHoldingId = 0
         activities = []
         presaleItems = []
+        buyPayPwd = ""
+        consignPwd = ""
         prefs.removeObject(forKey: kIbox)
+        iboxAccounts = accountStore.load()
+        iboxAccountMsg = ""
+    }
+
+    private func hydrateIboxAccounts() {
+        var list = accountStore.load()
+        let tok = JwtUtil.normalize(iboxToken)
+        if list.isEmpty, !tok.isEmpty {
+            list = accountStore.upsert(
+                IboxAccount(
+                    token: tok,
+                    uid: JwtUtil.uid(tok) ?? 0,
+                    phone: iboxPhone,
+                    deviceId: api.currentLoginDeviceId(),
+                    note: IboxAccountStore.defaultNote(phone: iboxPhone, uid: JwtUtil.uid(tok) ?? 0),
+                    payPassword: buyPayPwd,
+                    consignPassword: consignPwd,
+                    active: true
+                )
+            )
+        }
+        if let active = accountStore.active() ?? list.first, !active.token.isEmpty {
+            if !active.active { accountStore.setActive(active.id) }
+            iboxAccounts = accountStore.load()
+            iboxToken = active.token
+            iboxLoggedIn = true
+            if !active.phone.isEmpty { iboxPhone = active.phone }
+            if !active.payPassword.isEmpty { buyPayPwd = active.payPassword }
+            if !active.consignPassword.isEmpty { consignPwd = active.consignPassword }
+            prefs.set(active.token, forKey: kIbox)
+        } else {
+            iboxAccounts = list
+        }
+    }
+
+    func upsertIboxAccountFromSession(uid: Int64? = nil) {
+        let tok = JwtUtil.normalize(iboxToken)
+        guard !tok.isEmpty else { return }
+        let u = uid ?? JwtUtil.uid(tok) ?? 0
+        accountStore.upsert(
+            IboxAccount(
+                token: tok,
+                uid: u,
+                phone: iboxPhone,
+                deviceId: api.currentLoginDeviceId(),
+                note: IboxAccountStore.defaultNote(phone: iboxPhone, uid: u),
+                payPassword: buyPayPwd,
+                consignPassword: consignPwd,
+                alive: true,
+                active: true
+            )
+        )
+        iboxAccounts = accountStore.load()
+    }
+
+    func iboxFireBusy() -> Bool {
+        !runner.runningKinds.isEmpty || activePrep != nil
+    }
+
+    func switchIboxAccount(_ id: String) {
+        if iboxFireBusy() {
+            iboxAccountMsg = "请先停止本地任务再切号"
+            return
+        }
+        if let curId = accountStore.active()?.id {
+            accountStore.update(curId) {
+                var a = $0
+                a.payPassword = buyPayPwd
+                a.consignPassword = consignPwd
+                return a
+            }
+        }
+        guard let acc = accountStore.load().first(where: { $0.id == id }) else { return }
+        accountStore.setActive(id)
+        iboxToken = acc.token
+        iboxLoggedIn = !acc.token.isEmpty
+        if !acc.phone.isEmpty { iboxPhone = acc.phone }
+        buyPayPwd = acc.payPassword
+        consignPwd = acc.consignPassword
+        selectedActivity = nil
+        presaleSelected = nil
+        precisionSelectedOrder = nil
+        precisionSelectedHoldingId = 0
+        prefs.set(acc.token, forKey: kIbox)
+        if !acc.phone.isEmpty { prefs.set(acc.phone, forKey: kPhone) }
+        iboxAccounts = accountStore.load()
+        iboxAccountMsg = "已切换：\(acc.note.isEmpty ? IboxAccountStore.defaultNote(phone: acc.phone, uid: acc.uid) : acc.note)"
+    }
+
+    func deleteIboxAccount(_ id: String) {
+        if iboxFireBusy() {
+            iboxAccountMsg = "请先停止本地任务再删号"
+            return
+        }
+        let wasActive = accountStore.active()?.id == id
+            || accountStore.load().first(where: { $0.id == id })?.token == JwtUtil.normalize(iboxToken)
+        accountStore.remove(id)
+        let rest = accountStore.load()
+        if wasActive {
+            if let next = rest.first {
+                switchIboxAccount(next.id)
+                iboxAccountMsg = "已删除并切到：\(next.note.isEmpty ? "uid \(next.uid)" : next.note)"
+            } else {
+                clearIboxSessionAndUi()
+            }
+        } else {
+            iboxAccounts = rest
+            iboxAccountMsg = "已删除账号"
+        }
+    }
+
+    func patchIboxAccount(id: String, note: String? = nil, payPassword: String? = nil, consignPassword: String? = nil) {
+        accountStore.update(id) {
+            var a = $0
+            if let note { a.note = note.trimmingCharacters(in: .whitespacesAndNewlines) }
+            if let payPassword { a.payPassword = payPassword }
+            if let consignPassword { a.consignPassword = consignPassword }
+            return a
+        }
+        if accountStore.active()?.id == id {
+            if let payPassword { buyPayPwd = payPassword }
+            if let consignPassword { consignPwd = consignPassword }
+        }
+        iboxAccounts = accountStore.load()
+        iboxAccountMsg = "已保存账号设置"
+    }
+
+    func setIboxH5BindSession(_ on: Bool) {
+        iboxH5BindSession = on
+    }
+
+    func verifyIboxAccount(_ id: String) {
+        guard let acc = accountStore.load().first(where: { $0.id == id }) else { return }
+        iboxAccountsBusy = true
+        iboxAccountMsg = "验活中…"
+        Task {
+            do {
+                _ = try api.verifyIboxToken(acc.token)
+                accountStore.update(id) {
+                    var a = $0
+                    a.alive = true
+                    return a
+                }
+                await MainActor.run {
+                    iboxAccounts = accountStore.load()
+                    iboxAccountMsg = "验活通过：\(acc.note.isEmpty ? "uid \(acc.uid)" : acc.note)"
+                    iboxAccountsBusy = false
+                }
+            } catch {
+                accountStore.update(id) {
+                    var a = $0
+                    a.alive = false
+                    return a
+                }
+                await MainActor.run {
+                    iboxAccounts = accountStore.load()
+                    iboxAccountMsg = "验活失败：\(error.localizedDescription.prefix(48))"
+                    iboxAccountsBusy = false
+                }
+            }
+        }
+    }
+
+    func verifyAllIboxAccounts() {
+        let list = accountStore.load()
+        guard !list.isEmpty else {
+            iboxAccountMsg = "账号池为空"
+            return
+        }
+        iboxAccountsBusy = true
+        iboxAccountMsg = "一键验活 \(list.count) 号…"
+        Task {
+            var live = 0
+            for (i, acc) in list.enumerated() {
+                do {
+                    _ = try api.verifyIboxToken(acc.token)
+                    live += 1
+                    accountStore.update(acc.id) {
+                        var a = $0
+                        a.alive = true
+                        return a
+                    }
+                } catch {
+                    accountStore.update(acc.id) {
+                        var a = $0
+                        a.alive = false
+                        return a
+                    }
+                }
+                await MainActor.run {
+                    iboxAccounts = accountStore.load()
+                    iboxAccountMsg = "验活中 \(i + 1)/\(list.count)…"
+                }
+                if i < list.count - 1 {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                }
+            }
+            await MainActor.run {
+                iboxAccounts = accountStore.load()
+                iboxAccountsBusy = false
+                iboxAccountMsg = "验活完成 · 有效 \(live) / \(list.count)"
+            }
+        }
     }
 
     func saveNbToken() {
