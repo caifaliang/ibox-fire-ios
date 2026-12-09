@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.21",
-  "build": "32",
-  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=32",
-  "notes": "求购互刷：429 冷却≥15s；去掉重复收银台 gain",
+  "versionName": "1.0.22",
+  "build": "33",
+  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=33",
+  "notes": "求购互刷：findByUuid 对齐 APK 页间隔与短退避，去掉 15s 冷却",
   "force": false
 }

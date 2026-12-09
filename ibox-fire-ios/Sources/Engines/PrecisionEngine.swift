@@ -22,6 +22,17 @@ enum PrecisionBrowse {
         IboxClient(token: token, deviceIdMode: randomDevice ? .random : .stableMD5)
     }
 
+    private static func isRateLimited(code: Int64, msg: String) -> Bool {
+        code == 429 || code == 10002
+            || msg.contains("429") || msg.contains("频繁") || msg.contains("限流") || msg.contains("HTTP 429")
+    }
+
+    private static func normUuid(_ s: String) -> String {
+        s.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "-", with: "")
+            .lowercased()
+    }
+
     static func purchaseOrders(token: String, groupId: Int64, page: Int) async throws -> (orders: [PrecisionOrder], total: Int, page: Int) {
         let uid = JwtUtil.uid(token) ?? 0
         let p = max(1, page)
@@ -30,7 +41,13 @@ enum PrecisionBrowse {
         let code = JSONX.code(data)
         if code != 0 {
             let msg = String(JSONX.message(data).prefix(200))
-            throw NSError(domain: "precision", code: Int(code), userInfo: [NSLocalizedDescriptionKey: msg.isEmpty ? "API error code=\(code)" : msg])
+            let tip = msg.isEmpty ? "API error code=\(code)" : msg
+            if isRateLimited(code, tip) {
+                throw NSError(domain: "precision", code: 429, userInfo: [
+                    NSLocalizedDescriptionKey: "RATE_LIMIT:\(tip)",
+                ])
+            }
+            throw NSError(domain: "precision", code: Int(code), userInfo: [NSLocalizedDescriptionKey: tip])
         }
         let payload = JSONX.dataDict(data)
         var items: [PrecisionOrder] = []
@@ -43,22 +60,80 @@ enum PrecisionBrowse {
         return (items, total, p)
     }
 
-    /// 按 orderUuid 翻页匹配，最多 200 页。
-    static func findByUuid(token: String, groupId: Int64, uuid: String, page1Cache: [PrecisionOrder] = []) async throws -> (PrecisionOrder?, Int) {
-        let want = uuid.trimmingCharacters(in: .whitespacesAndNewlines)
-        if want.isEmpty { return (nil, 1) }
+    /// 按 orderUuid 翻页匹配（对齐 Android）：页间隔 450ms；遇过密退避重试。
+    static func findByUuid(
+        token: String,
+        groupId: Int64,
+        uuid: String,
+        page1Cache: [PrecisionOrder] = [],
+        onProgress: ((String) -> Void)? = nil
+    ) async throws -> (PrecisionOrder?, Int) {
+        let wantRaw = uuid.trimmingCharacters(in: .whitespacesAndNewlines)
+        if wantRaw.isEmpty { return (nil, 1) }
+        let want = normUuid(wantRaw)
+        var scanned = 0
+        var totalHint = 0
+        let pageGapMs: UInt64 = 450
         var page = 1
-        while page <= 200 {
-            let orders: [PrecisionOrder]
-            if page == 1 && !page1Cache.isEmpty {
-                orders = page1Cache
-            } else {
-                orders = try await purchaseOrders(token: token, groupId: groupId, page: page).orders
+        while true {
+            if page > 1 {
+                try? await Task.sleep(nanoseconds: pageGapMs * 1_000_000)
+            }
+            if page == 1, !page1Cache.isEmpty {
+                onProgress?(totalHint > 0
+                    ? "搜索中... 第1页（已扫\(scanned)/\(totalHint)）"
+                    : "搜索中... 第1页（已扫\(scanned)）")
+                if let hit = page1Cache.first(where: {
+                    normUuid($0.orderUuid) == want
+                        || "\($0.id)" == wantRaw
+                        || normUuid("\($0.id)") == want
+                }) {
+                    return (hit, 1)
+                }
+                scanned += page1Cache.count
+                if page1Cache.count < 20 { return (nil, 1) }
+                page = 2
+                continue
+            }
+            onProgress?(totalHint > 0
+                ? "搜索中... 第\(page)页（已扫\(scanned)/\(totalHint)）"
+                : "搜索中... 第\(page)页（已扫\(scanned)）")
+            var orders: [PrecisionOrder] = []
+            var ok = false
+            for attempt in 0..<4 {
+                do {
+                    let got = try await purchaseOrders(token: token, groupId: groupId, page: page)
+                    orders = got.orders
+                    if got.total > 0 { totalHint = got.total }
+                    ok = true
+                    break
+                } catch {
+                    let msg = error.localizedDescription
+                    if msg.hasPrefix("RATE_LIMIT:") || isRateLimited(0, msg) {
+                        let waitMs = 1500 * (attempt + 1)
+                        onProgress?("列表过密，\(waitMs / 1000)s 后重试第\(page)页…")
+                        try? await Task.sleep(nanoseconds: UInt64(waitMs) * 1_000_000)
+                        continue
+                    }
+                    throw error
+                }
+            }
+            if !ok {
+                throw NSError(domain: "precision", code: 429, userInfo: [
+                    NSLocalizedDescriptionKey: "列表过密多次仍失败（已扫\(scanned)条）",
+                ])
             }
             if orders.isEmpty { break }
-            if let hit = orders.first(where: { $0.orderUuid == want }) {
+            scanned += orders.count
+            if let hit = orders.first(where: {
+                normUuid($0.orderUuid) == want
+                    || "\($0.id)" == wantRaw
+                    || normUuid("\($0.id)") == want
+            }) {
                 return (hit, page)
             }
+            if totalHint > 0, scanned >= totalHint { break }
+            if orders.count < 20 { break }
             page += 1
         }
         return (nil, 1)
@@ -133,11 +208,14 @@ enum PrecisionBrowse {
         if rel <= 0 {
             rel = JSONX.int64Val(it["groupId"]).flatMap { $0 > 0 ? $0 : nil } ?? 0
         }
+        var uuid = JSONX.stringVal(it["orderUuid"])
+        if uuid.isEmpty { uuid = JSONX.stringVal(it["orderUUId"]) }
+        if uuid.isEmpty { uuid = JSONX.stringVal(it["uuid"]) }
         return PrecisionOrder(
             id: id,
             orderRelationId: rel,
             price: JSONX.doubleVal(it["price"]) ?? 0,
-            orderUuid: JSONX.stringVal(it["orderUuid"]),
+            orderUuid: uuid,
             createdAt: JSONX.stringVal(it["createdAt"]),
             orderStatus: Int(JSONX.int64Val(it["orderStatus"]) ?? 0)
         )
