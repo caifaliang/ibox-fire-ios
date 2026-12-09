@@ -14,28 +14,37 @@ final class HfpayPayer: @unchecked Sendable {
     private let deviceId = UUID().uuidString.lowercased()
     private let http: ProxyURLSession
 
+    private var warmed = false
+
     init(iboxToken: String, proxyLine: String? = nil) {
         rawToken = JwtUtil.normalize(iboxToken)
         http = ProxyURLSession(proxyLine: proxyLine, timeout: 12)
-        Task { await warmSession() }
     }
 
     private func cookieHeader() -> String { "token=\(rawToken); deviceId=\(deviceId)" }
 
-    private func warmSession() async {
+    /// 对齐 Android：支付前同步预热，避免未暖会话就 balancepay。
+    private func ensureWarm() async {
+        guard !warmed else { return }
         guard let url = URL(string: "\(hfpayBase)/h5/") else { return }
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
         req.setValue(ua, forHTTPHeaderField: "User-Agent")
         req.setValue(cookieHeader(), forHTTPHeaderField: "Cookie")
         _ = try? await http.data(for: req)
+        warmed = true
     }
 
-    /// 对齐 Android：寄售/捡漏 initiator=0；求购偶发要 1；多字段取链接。
-    static func cashiersLink(ibox: IboxClient, orderId: String) async -> String {
+    /// preferPurchase=true 时先 type=1（顶求购，对齐网站 localPlace）；否则先 0。
+    static func cashiersLink(
+        ibox: IboxClient,
+        orderId: String,
+        preferPurchase: Bool = false
+    ) async -> String {
         let oid = orderId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !oid.isEmpty else { return "" }
-        for initType in [0, 1] {
+        let order = preferPurchase ? [1, 0] : [0, 1]
+        for initType in order {
             let data = await ibox.get(
                 "/payment-service/cashiers/gain?orderUUId=\(oid)&paymentInitiatorType=\(initType)"
             )
@@ -49,8 +58,8 @@ final class HfpayPayer: @unchecked Sendable {
         return ""
     }
 
-    func fetchPayUuid(ibox: IboxClient, orderId: String) async -> String {
-        let link = await Self.cashiersLink(ibox: ibox, orderId: orderId)
+    func fetchPayUuid(ibox: IboxClient, orderId: String, preferPurchase: Bool = false) async -> String {
+        let link = await Self.cashiersLink(ibox: ibox, orderId: orderId, preferPurchase: preferPurchase)
         guard !link.isEmpty,
               let url = URL(string: link),
               let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
@@ -58,14 +67,20 @@ final class HfpayPayer: @unchecked Sendable {
         return uuid
     }
 
-    func pay(ibox: IboxClient, orderId: String, payPassword: String) async -> PayOutcome {
+    func pay(
+        ibox: IboxClient,
+        orderId: String,
+        payPassword: String,
+        preferPurchase: Bool = false
+    ) async -> PayOutcome {
+        await ensureWarm()
         let pwd = payPassword.trimmingCharacters(in: .whitespaces)
         var lastErr = ""
         for attempt in 0..<3 {
             if attempt > 0 {
                 try? await Task.sleep(nanoseconds: 500_000_000)
             }
-            let uuid = await fetchPayUuid(ibox: ibox, orderId: orderId)
+            let uuid = await fetchPayUuid(ibox: ibox, orderId: orderId, preferPurchase: preferPurchase)
             if uuid.isEmpty {
                 if attempt < 2 { continue }
                 return PayOutcome(ok: false, detail: "收银台无支付链接")
@@ -105,6 +120,10 @@ final class HfpayPayer: @unchecked Sendable {
                 }
                 if msg.contains("密码") { return PayOutcome(ok: false, detail: msg, passwordError: true) }
                 lastErr = msg.isEmpty ? "支付失败 \(code)" : "\(code) \(msg)"
+                // C00115 / 余额类：业务硬失败，勿空烧重试
+                if code == "C00115" || msg.contains("余额") || msg.contains("不足") {
+                    return PayOutcome(ok: false, detail: lastErr)
+                }
             } catch {
                 lastErr = error.localizedDescription
             }

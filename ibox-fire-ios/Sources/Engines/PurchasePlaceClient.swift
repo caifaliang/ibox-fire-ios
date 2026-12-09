@@ -97,6 +97,36 @@ enum PurchasePlaceClient {
         return parsed
     }
 
+    /// 买家侧已付求购（status=2）按 uuid 取数字 id/relation，避免扫全市场列表。
+    static func findPaidByUuid(token: String, groupId: Int64, uuid: String) async -> Placed? {
+        let wantRaw = uuid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !wantRaw.isEmpty else { return nil }
+        let want = wantRaw.replacingOccurrences(of: "-", with: "").lowercased()
+        let ibox = client(token)
+        for page in 1...5 {
+            let path =
+                "/order-service/purchase-consignment-orders?pageNo=\(page)&pageSize=20&orderStatus=2&orderType=1"
+            let resp = await ibox.get(path)
+            if JSONX.code(resp) != 0 { break }
+            let list = JSONX.dataList(resp)
+            if list.isEmpty { break }
+            for row in list {
+                let placed = parseCreate(row)
+                let u = placed.orderUuid.replacingOccurrences(of: "-", with: "").lowercased()
+                let idHit = placed.orderId > 0 && "\(placed.orderId)" == wantRaw
+                if (u == want || idHit), placed.orderId > 0, placed.orderRelationId > 0 {
+                    let gid = JSONX.int64Val(row["groupId"])
+                        ?? JSONX.int64Val((row["productPreview"] as? [String: Any])?["groupId"])
+                        ?? 0
+                    if groupId > 0, gid > 0, gid != groupId { continue }
+                    return placed
+                }
+            }
+            if list.count < 20 { break }
+        }
+        return nil
+    }
+
     /// 取消本账号该 GID 下未完成求购：0=待付款、2=已付待转入（锁余额）。
     static func cancelOpenForGroup(token: String, groupId: Int64) async -> Int {
         guard groupId > 0 else { return 0 }

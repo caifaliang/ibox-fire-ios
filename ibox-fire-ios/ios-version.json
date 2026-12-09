@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.25",
-  "build": "36",
-  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=36",
-  "notes": "爬仓进详情；求购前清理未完成单+过密重试，缓解 C00115",
+  "versionName": "1.0.26",
+  "build": "37",
+  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=37",
+  "notes": "求购互刷：补preferPurchase编译；买家侧先解析单号再扫市场",
   "force": false
 }

@@ -198,6 +198,20 @@ final class PurchaseRingEngine: @unchecked Sendable {
             var orderId = placed.orderId
             var relId = placed.orderRelationId
             if relId <= 0 || orderId <= 0 {
+                let uuid = placed.orderUuid.isEmpty ? "\(orderId)" : placed.orderUuid
+                // 先查买家已付列表（1～几页），再退回卖家扫全市场
+                await sleepMs(400)
+                if let mine = await PurchasePlaceClient.findPaidByUuid(
+                    token: buyer.token,
+                    groupId: cfg.groupId,
+                    uuid: uuid
+                ) {
+                    orderId = mine.orderId
+                    relId = mine.orderRelationId
+                    onLog("[\(blog)] 买家侧已匹配 id=\(orderId) rel=\(relId)")
+                }
+            }
+            if relId <= 0 || orderId <= 0 {
                 onLog("[\(slog)] 解析求购 relation，按 uuid 匹配…")
                 await sleepMs(600)
                 let uuid = placed.orderUuid.isEmpty ? "\(orderId)" : placed.orderUuid
