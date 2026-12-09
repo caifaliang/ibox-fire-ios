@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.26",
-  "build": "37",
-  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=37",
-  "notes": "求购互刷：补preferPurchase编译；买家侧先解析单号再扫市场",
+  "versionName": "1.0.27",
+  "build": "38",
+  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=38",
+  "notes": "官方H5：桥接对齐APK（stub 204、不擅自改 Authorization/device-id）",
   "force": false
 }

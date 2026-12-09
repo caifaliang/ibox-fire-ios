@@ -67,6 +67,7 @@ final class OfficialH5Session: NSObject, ObservableObject {
         if #available(iOS 14.0, *) {
             cfg.defaultWebpagePreferences.allowsContentJavaScript = true
         }
+        cfg.setURLSchemeHandler(H5NetStubSchemeHandler(), forURLScheme: H5ApiBridge.stubScheme)
         let uc = cfg.userContentController
         // document-start：禁 SW + 票 + API 桥（对齐 APK 预注入，避免空票启动）
         let startJS = [
@@ -84,8 +85,6 @@ final class OfficialH5Session: NSObject, ObservableObject {
         wv.navigationDelegate = self
         wv.uiDelegate = self
         let b = H5ApiBridge(webView: wv)
-        b.accessToken = t
-        b.deviceId = deviceId.isEmpty ? IboxClient.makeDeviceId(t) : deviceId
         // configuration 会拷贝：handler 必须挂到 webView 实际使用的 controller
         b.attach(to: wv.configuration.userContentController)
         bridge = b
