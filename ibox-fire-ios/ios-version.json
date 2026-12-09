@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.20",
-  "build": "30",
-  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=30",
-  "notes": "修加号继承密码；支付/寄售密码文案；求购收银台 initiator 0/1 重试",
+  "versionName": "1.0.21",
+  "build": "32",
+  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=32",
+  "notes": "求购互刷：429 冷却≥15s；去掉重复收银台 gain",
   "force": false
 }
