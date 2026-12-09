@@ -67,7 +67,6 @@ final class OfficialH5Session: NSObject, ObservableObject {
         if #available(iOS 14.0, *) {
             cfg.defaultWebpagePreferences.allowsContentJavaScript = true
         }
-        cfg.setURLSchemeHandler(H5NetStubSchemeHandler(), forURLScheme: H5ApiBridge.stubScheme)
         let uc = cfg.userContentController
         // document-start：禁 SW + 票 + API 桥（对齐 APK 预注入，避免空票启动）
         let startJS = [
@@ -85,6 +84,8 @@ final class OfficialH5Session: NSObject, ObservableObject {
         wv.navigationDelegate = self
         wv.uiDelegate = self
         let b = H5ApiBridge(webView: wv)
+        b.accessToken = t
+        b.deviceId = deviceId.isEmpty ? IboxClient.makeDeviceId(t) : deviceId
         // configuration 会拷贝：handler 必须挂到 webView 实际使用的 controller
         b.attach(to: wv.configuration.userContentController)
         bridge = b
@@ -94,27 +95,12 @@ final class OfficialH5Session: NSObject, ObservableObject {
         // 保存 pack 供 onFinish 补注（struct 需装箱）
         objc_setAssociatedObject(wv, &Associated.packKey, PackBox(pack), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
 
-        // 对齐 APK：先拉首页 HTML，头内预注桥+票并去掉 SW，再 loadHTMLString
-        status = "拉取官方壳…"
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let html = try await Self.fetchPatchedBootHtml(pack: pack)
-                await MainActor.run {
-                    guard self.webView === wv else { return }
-                    self.status = "进入官方…"
-                    wv.loadHTMLString(html, baseURL: URL(string: SharedPrefsPack.h5Boot)!)
-                }
-            } catch {
-                await MainActor.run {
-                    guard self.webView === wv else { return }
-                    self.status = "壳拉取失败，直连…"
-                    var req = URLRequest(url: URL(string: SharedPrefsPack.h5Launcher)!)
-                    req.cachePolicy = .reloadIgnoringLocalCacheData
-                    wv.load(req)
-                }
-            }
-        }
+        // 对齐 APK：真实 load 官方 URL（document-start 用户脚本已注入桥+票+禁SW）
+        // loadHTMLString 在 WK 上易导致藏品页 API 态异常；APK 走 loadUrl(H5_LAUNCHER)
+        status = "进入官方…"
+        var req = URLRequest(url: URL(string: SharedPrefsPack.h5Launcher)!)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        wv.load(req)
     }
 
     /// 对齐 Android OfficialH5Activity.fetchPatchedBootHtml

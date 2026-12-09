@@ -6,16 +6,15 @@ final class H5ApiBridge: NSObject, WKScriptMessageHandler {
     private weak var webView: WKWebView?
     private let session: URLSession
     private let queue = DispatchQueue(label: "ibox.fire.h5.bridge", qos: .userInitiated)
+    /// 桥接时若页面没带 Authorization，用注入票补上（首页骨架常见根因）
+    var accessToken: String = ""
+    var deviceId: String = ""
 
     init(webView: WKWebView, session: URLSession = .shared) {
         self.webView = webView
         self.session = session
         super.init()
     }
-
-    /// XHR 改写目标；WK 无法拦 https 子请求，用自定义 scheme + 204（对齐 APK stub）
-    static let stubScheme = "ibox-net-stub"
-    static let stubURL = "ibox-net-stub://empty"
 
     func attach(to controller: WKUserContentController) {
         controller.removeScriptMessageHandler(forName: "IboxFireNet")
@@ -67,12 +66,35 @@ final class H5ApiBridge: NSObject, WKScriptMessageHandler {
                 if let s = v as? String, !s.isEmpty { req.setValue(s, forHTTPHeaderField: k) }
             }
         }
-        // 对齐 APK：只补 Origin/Referer，不擅自改 Authorization / device-id 等
         if req.value(forHTTPHeaderField: "Origin") == nil {
             req.setValue(SharedPrefsPack.h5Origin, forHTTPHeaderField: "Origin")
         }
         if req.value(forHTTPHeaderField: "Referer") == nil {
             req.setValue(SharedPrefsPack.h5Boot, forHTTPHeaderField: "Referer")
+        }
+        // 补官方 H5 常用头（Flutter 偶发未带齐时骨架永不结束）
+        let tok = JwtUtil.normalize(accessToken)
+        if !tok.isEmpty, req.value(forHTTPHeaderField: "Authorization") == nil {
+            req.setValue(JwtUtil.bearer(tok), forHTTPHeaderField: "Authorization")
+        }
+        if req.value(forHTTPHeaderField: "platform-type") == nil {
+            req.setValue("1", forHTTPHeaderField: "platform-type")
+        }
+        if req.value(forHTTPHeaderField: "channel") == nil {
+            req.setValue("website", forHTTPHeaderField: "channel")
+        }
+        if req.value(forHTTPHeaderField: "device-id") == nil {
+            let did = deviceId.isEmpty ? IboxClient.makeDeviceId(tok) : deviceId
+            if !did.isEmpty { req.setValue(did, forHTTPHeaderField: "device-id") }
+        }
+        if req.value(forHTTPHeaderField: "app-version") == nil {
+            req.setValue("3.0.2", forHTTPHeaderField: "app-version")
+        }
+        if req.value(forHTTPHeaderField: "app-version-number") == nil {
+            req.setValue("30002", forHTTPHeaderField: "app-version-number")
+        }
+        if req.value(forHTTPHeaderField: "Accept") == nil {
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
         }
         let hasBody = method != "GET" && method != "HEAD"
         if hasBody {
@@ -229,7 +251,7 @@ final class H5ApiBridge: NSObject, WKScriptMessageHandler {
             this.__iboxHeaders = {};
             this.__iboxProxy = RE.test(this.__iboxUrl);
             if (this.__iboxProxy) {
-              return xo.call(this, method, '\(stubURL)', arguments[2] !== false);
+              return xo.call(this, method, 'https://h5.ibox.art/__ibox_net_stub__', arguments[2] !== false);
             }
             return xo.apply(this, arguments);
           };
@@ -275,26 +297,6 @@ final class H5ApiBridge: NSObject, WKScriptMessageHandler {
         })();
         """
     }
-}
-
-/// 对齐 APK shouldInterceptRequest：stub 直接 204，避免挂起
-final class H5NetStubSchemeHandler: NSObject, WKURLSchemeHandler {
-    func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
-        let resp = HTTPURLResponse(
-            url: urlSchemeTask.request.url ?? URL(string: H5ApiBridge.stubURL)!,
-            statusCode: 204,
-            httpVersion: "HTTP/1.1",
-            headerFields: [
-                "Access-Control-Allow-Origin": SharedPrefsPack.h5Origin,
-                "Content-Length": "0",
-            ]
-        )!
-        urlSchemeTask.didReceive(resp)
-        urlSchemeTask.didReceive(Data())
-        urlSchemeTask.didFinish()
-    }
-
-    func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {}
 }
 
 private extension URLSession {

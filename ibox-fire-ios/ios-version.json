@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.27",
-  "build": "38",
-  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=38",
-  "notes": "官方H5：桥接对齐APK（stub 204、不擅自改 Authorization/device-id）",
+  "versionName": "1.0.28",
+  "build": "39",
+  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=39",
+  "notes": "官方H5：恢复桥接补 Authorization/device-id，修藏品页加载",
   "force": false
 }
