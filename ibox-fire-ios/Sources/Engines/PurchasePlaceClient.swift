@@ -28,8 +28,9 @@ enum PurchasePlaceClient {
         let ibox = client(token)
         // 先清本 GID 未完成求购（待付0 + 已付待转入2），避免多单锁余额触发 C00115
         let cleared = await cancelOpenForGroup(token: token, groupId: groupId)
+        onLog(cleared > 0 ? "已清理本藏品未完成求购 \(cleared) 单" : "无待清理求购单")
         if cleared > 0 {
-            onLog("已清理本藏品未完成求购 \(cleared) 单")
+            try? await Task.sleep(nanoseconds: 600_000_000)
         }
         _ = await ibox.get(
             "/public-market-service/digital-collection-groups/\(groupId)/purchase-consignment-info?configType=1"
@@ -79,6 +80,14 @@ enum PurchasePlaceClient {
         )
         if !outcome.ok {
             _ = await cancelBestEffort(token: token, placed: parsed)
+            // C00115 常因仍有未付/待转入单占余额：再扫一遍清理
+            let tip = outcome.detail
+            if tip.contains("C00115") || tip.contains("余额") || tip.contains("不足") {
+                let again = await cancelOpenForGroup(token: token, groupId: groupId)
+                if again > 0 {
+                    onLog("支付失败后补清理未完成求购 \(again) 单")
+                }
+            }
             onLog("支付失败已尝试取消求购单")
             throw err("自动支付失败: \(outcome.detail)")
         }
@@ -115,8 +124,24 @@ enum PurchasePlaceClient {
         for page in 1...5 {
             let path =
                 "/order-service/purchase-consignment-orders?pageNo=\(page)&pageSize=20&orderStatus=\(orderStatus)&orderType=\(orderType)"
-            let resp = await ibox.get(path)
-            if JSONX.code(resp) != 0 { break }
+            var resp: [String: Any] = [:]
+            var listOk = false
+            for attempt in 0..<3 {
+                resp = await ibox.get(path)
+                let code = JSONX.code(resp)
+                if code == 0 {
+                    listOk = true
+                    break
+                }
+                let msg = JSONX.message(resp)
+                // 列表过密时短歇重试，勿直接放弃清理（否则易触发 C00115）
+                if code == 429 || msg.contains("429") || msg.contains("频繁") {
+                    try? await Task.sleep(nanoseconds: UInt64(800 * (attempt + 1)) * 1_000_000)
+                    continue
+                }
+                break
+            }
+            if !listOk { break }
             let list = JSONX.dataList(resp)
             if list.isEmpty { break }
             for row in list {

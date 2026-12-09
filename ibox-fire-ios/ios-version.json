@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.24",
-  "build": "35",
-  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=35",
-  "notes": "爬仓进详情点击修复；求购前清理待付+已付待转入，缓解 C00115",
+  "versionName": "1.0.25",
+  "build": "36",
+  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=36",
+  "notes": "爬仓进详情；求购前清理未完成单+过密重试，缓解 C00115",
   "force": false
 }
