@@ -26,6 +26,11 @@ enum PurchasePlaceClient {
         guard !payPassword.trimmingCharacters(in: .whitespaces).isEmpty else { throw err("缺少支付密码") }
 
         let ibox = client(token)
+        // 先清本 GID 未完成求购（待付0 + 已付待转入2），避免多单锁余额触发 C00115
+        let cleared = await cancelOpenForGroup(token: token, groupId: groupId)
+        if cleared > 0 {
+            onLog("已清理本藏品未完成求购 \(cleared) 单")
+        }
         _ = await ibox.get(
             "/public-market-service/digital-collection-groups/\(groupId)/purchase-consignment-info?configType=1"
         )
@@ -63,10 +68,15 @@ enum PurchasePlaceClient {
         onLog("求购单已创建 id=\(parsed.orderId) uuid=\(String(parsed.orderUuid.prefix(20))) rel=\(parsed.orderRelationId)")
 
         let payKey = parsed.orderUuid.isEmpty ? "\(parsed.orderId)" : parsed.orderUuid
-        // 建单后稍等再付（偶发立刻 gain 无 link）；收银台只在 pay 内拉一次，避免重复 gain
+        // 建单后稍等再付（偶发立刻 gain 无 link）；收银台只在 pay 内拉，求购优先 type=1
         try? await Task.sleep(nanoseconds: 400_000_000)
         let payer = HfpayPayer(iboxToken: token)
-        let outcome = await payer.pay(ibox: ibox, orderId: payKey, payPassword: payPassword)
+        let outcome = await payer.pay(
+            ibox: ibox,
+            orderId: payKey,
+            payPassword: payPassword,
+            preferPurchase: true
+        )
         if !outcome.ok {
             _ = await cancelBestEffort(token: token, placed: parsed)
             onLog("支付失败已尝试取消求购单")
@@ -76,6 +86,60 @@ enum PurchasePlaceClient {
         parsed.paid = true
         parsed.message = "顶求购成功并已支付"
         return parsed
+    }
+
+    /// 取消本账号该 GID 下未完成求购：0=待付款、2=已付待转入（锁余额）。
+    static func cancelOpenForGroup(token: String, groupId: Int64) async -> Int {
+        guard groupId > 0 else { return 0 }
+        var cancelled = 0
+        // orderType=1 为求购；待付与已付待转入都会占余额
+        for status in [Int64(0), Int64(2)] {
+            cancelled += await cancelOrders(
+                token: token,
+                groupId: groupId,
+                orderStatus: status,
+                orderType: 1
+            )
+        }
+        return cancelled
+    }
+
+    private static func cancelOrders(
+        token: String,
+        groupId: Int64,
+        orderStatus: Int64,
+        orderType: Int64
+    ) async -> Int {
+        let ibox = client(token)
+        var cancelled = 0
+        for page in 1...5 {
+            let path =
+                "/order-service/purchase-consignment-orders?pageNo=\(page)&pageSize=20&orderStatus=\(orderStatus)&orderType=\(orderType)"
+            let resp = await ibox.get(path)
+            if JSONX.code(resp) != 0 { break }
+            let list = JSONX.dataList(resp)
+            if list.isEmpty { break }
+            for row in list {
+                let gid = JSONX.int64Val(row["groupId"])
+                    ?? JSONX.int64Val(row["digitalCollectionGroupId"])
+                    ?? JSONX.int64Val(JSONX.dataDict(row)["groupId"])
+                    ?? 0
+                // 部分回包 groupId 在 productPreview 里
+                let previewGid = JSONX.int64Val((row["productPreview"] as? [String: Any])?["groupId"])
+                    ?? JSONX.int64Val((row["productPreview"] as? [String: Any])?["id"])
+                    ?? 0
+                let rowGid = gid > 0 ? gid : previewGid
+                if rowGid > 0, rowGid != groupId { continue }
+                // groupId 缺失时仍按 uuid/id 取消本页（仅当列表已按 type 过滤）
+                let placed = parseCreate(row)
+                if placed.orderUuid.isEmpty, placed.orderId <= 0 { continue }
+                if await cancelBestEffort(token: token, placed: placed) {
+                    cancelled += 1
+                }
+            }
+            if list.count < 20 { break }
+        }
+        return cancelled
     }
 
     static func cancel(token: String, orderId: Int64) async -> Bool {

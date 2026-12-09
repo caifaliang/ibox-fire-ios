@@ -71,23 +71,28 @@ struct ActivityMarketPane: View {
                 } else if items.isEmpty {
                     Text("暂无行情").foregroundStyle(Palette.textMuted).font(.system(size: 13))
                 } else {
-                    List {
-                        ForEach(items) { row in
-                            Button {
-                                onOpenDetail(row)
-                            } label: {
-                                marketRow(row)
-                            }
-                            .buttonStyle(.plain)
-                            .listRowBackground(cream)
-                            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                            .onAppear {
-                                if row.id == items.last?.id, hasMore, !loadingMore, !loading {
-                                    Task { await loadPage(pageNo + 1, append: true) }
+                    // Button + ScrollView（勿用 List）；占满剩余高度对齐 APK LazyColumn weight
+                    ScrollView {
+                        LazyVStack(spacing: 6) {
+                            ForEach(items) { row in
+                                // Button 比 onTapGesture 在爬仓嵌套滚动里更稳（对齐 APK clickable）
+                                Button {
+                                    onOpenDetail(row)
+                                } label: {
+                                    marketRow(row)
+                                        .padding(.horizontal, 2)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(cream)
+                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .onAppear {
+                                    if row.id == items.last?.id, hasMore, !loadingMore, !loading {
+                                        Task { await loadPage(pageNo + 1, append: true) }
+                                    }
                                 }
                             }
-                        }
-                        Section {
                             HStack {
                                 Spacer()
                                 if loadingMore {
@@ -104,14 +109,14 @@ struct ActivityMarketPane: View {
                                 }
                                 Spacer()
                             }
-                            .listRowBackground(Color.clear)
+                            .padding(.vertical, 8)
                         }
                     }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .task(id: vm.iboxToken) {
             if vm.iboxLoggedIn { await reload(resetSeg: true) }
             else { err = "请先登录 iBox"; items = [] }

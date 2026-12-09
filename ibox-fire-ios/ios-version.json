@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.23",
-  "build": "34",
-  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=34",
-  "notes": "求购互刷：列表节奏对齐APK；未成交必取消求购单",
+  "versionName": "1.0.24",
+  "build": "35",
+  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=35",
+  "notes": "爬仓进详情点击修复；求购前清理待付+已付待转入，缓解 C00115",
   "force": false
 }
