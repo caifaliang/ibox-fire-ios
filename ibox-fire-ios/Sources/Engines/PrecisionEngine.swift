@@ -22,7 +22,7 @@ enum PrecisionBrowse {
         IboxClient(token: token, deviceIdMode: randomDevice ? .random : .stableMD5)
     }
 
-    private static func isRateLimited(code: Int64, msg: String) -> Bool {
+    private static func isRateLimited(_ code: Int64, _ msg: String) -> Bool {
         code == 429 || code == 10002
             || msg.contains("429") || msg.contains("频繁") || msg.contains("限流") || msg.contains("HTTP 429")
     }

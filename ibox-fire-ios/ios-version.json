@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.22",
-  "build": "33",
-  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=33",
-  "notes": "求购互刷：findByUuid 对齐 APK 页间隔与短退避，去掉 15s 冷却",
+  "versionName": "1.0.23",
+  "build": "34",
+  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=34",
+  "notes": "求购互刷：列表节奏对齐APK；未成交必取消求购单",
   "force": false
 }

@@ -117,6 +117,10 @@ final class PurchaseRingEngine: @unchecked Sendable {
                 onLog("[全局] 本步失败: \(String((failMsg ?? "").prefix(160)))")
                 ok = false
             }
+            // 失败后若仍挂着未成交求购，先取消再开下一单，避免孤儿单
+            if !ok {
+                await flushPendingCancel(byKey: byKey, reason: "本步失败")
+            }
 
             if ok {
                 consecutiveFails = 0
@@ -157,19 +161,7 @@ final class PurchaseRingEngine: @unchecked Sendable {
             if ok { await sleepMs(cfg.stepGapMs) }
         }
 
-        if let (key, oid) = pendingCancel, let tok = byKey[key]?.token, oid > 0 {
-            _ = await PurchasePlaceClient.cancel(token: tok, orderId: oid)
-            onLog("[\(byKey[key]?.displayLabel() ?? key)] 停止时取消未成交求购 id=\(oid)")
-        }
-        pendingCancel = nil
-        if let (key, uuid) = pendingCancelUuid, let tok = byKey[key]?.token, !uuid.isEmpty {
-            _ = await PurchasePlaceClient.cancelBestEffort(
-                token: tok,
-                placed: .init(orderId: 0, orderUuid: uuid, orderRelationId: 0, paid: false, message: "")
-            )
-            onLog("[\(byKey[key]?.displayLabel() ?? key)] 停止时取消未成交求购 uuid=\(String(uuid.prefix(16)))")
-        }
-        pendingCancelUuid = nil
+        await flushPendingCancel(byKey: byKey, reason: "停止时")
 
         onLog("[全局] 结束 · 本轮成交 \(totalBuys) · \(progressLine(keys: keys, buyCounts: buyCounts, byKey: byKey))")
         return totalBuys
@@ -202,60 +194,79 @@ final class PurchaseRingEngine: @unchecked Sendable {
         if placed.orderId > 0 { pendingCancel = (buyerKey, placed.orderId) }
         if !placed.orderUuid.isEmpty { pendingCancelUuid = (buyerKey, placed.orderUuid) }
 
-        var orderId = placed.orderId
-        var relId = placed.orderRelationId
-        if relId <= 0 || orderId <= 0 {
-            onLog("[\(slog)] 解析求购 relation，按 uuid 匹配…")
-            await sleepMs(600)
-            let uuid = placed.orderUuid.isEmpty ? "\(orderId)" : placed.orderUuid
-            let found = try await PrecisionBrowse.findByUuid(
-                token: seller.token,
-                groupId: cfg.groupId,
-                uuid: uuid
-            ) { [weak self] p in self?.onLog("[\(slog)] \(p)") }
-            guard let order = found.0 else {
-                _ = await PurchasePlaceClient.cancelBestEffort(token: buyer.token, placed: placed)
-                pendingCancel = nil
-                pendingCancelUuid = nil
-                throw NSError(domain: "ring", code: 1, userInfo: [
-                    NSLocalizedDescriptionKey: "未找到已支付求购单 uuid=\(String(placed.orderUuid.prefix(20)))",
-                ])
+        do {
+            var orderId = placed.orderId
+            var relId = placed.orderRelationId
+            if relId <= 0 || orderId <= 0 {
+                onLog("[\(slog)] 解析求购 relation，按 uuid 匹配…")
+                await sleepMs(600)
+                let uuid = placed.orderUuid.isEmpty ? "\(orderId)" : placed.orderUuid
+                let found = try await PrecisionBrowse.findByUuid(
+                    token: seller.token,
+                    groupId: cfg.groupId,
+                    uuid: uuid
+                ) { [weak self] p in self?.onLog("[\(slog)] \(p)") }
+                guard let order = found.0 else {
+                    throw NSError(domain: "ring", code: 1, userInfo: [
+                        NSLocalizedDescriptionKey: "未找到已支付求购单 uuid=\(String(placed.orderUuid.prefix(20)))",
+                    ])
+                }
+                orderId = order.id
+                relId = order.orderRelationId
+                onLog("[\(slog)] 已匹配求购 id=\(orderId) rel=\(relId)")
             }
-            orderId = order.id
-            relId = order.orderRelationId
-            onLog("[\(slog)] 已匹配求购 id=\(orderId) rel=\(relId)")
-        }
 
-        var holdings = holdIds[sellerKey] ?? []
-        if holdings.isEmpty {
-            holdings = try await PrecisionBrowse.holdings(token: seller.token, groupId: cfg.groupId).map(\.id)
-            holdIds[sellerKey] = holdings
-        }
-        if holdings.isEmpty {
-            _ = await PurchasePlaceClient.cancelBestEffort(token: buyer.token, placed: placed)
+            var holdings = holdIds[sellerKey] ?? []
+            if holdings.isEmpty {
+                holdings = try await PrecisionBrowse.holdings(token: seller.token, groupId: cfg.groupId).map(\.id)
+                holdIds[sellerKey] = holdings
+            }
+            if holdings.isEmpty {
+                throw NSError(domain: "ring", code: 2, userInfo: [NSLocalizedDescriptionKey: "卖家无可用持仓"])
+            }
+            let dcId = holdings[0]
+            onLog("[\(slog)] 卖求购 deal dcId=\(dcId) → \(blog) …")
+            let (ok, msg) = await PrecisionBrowse.sell(
+                token: seller.token,
+                orderId: orderId,
+                orderRelationId: relId,
+                digitalCollectionId: dcId,
+                consignPassword: seller.consignPassword
+            )
+            if !ok {
+                onLog("[\(slog)] 卖求购失败: \(msg)")
+                throw NSError(domain: "ring", code: 3, userInfo: [NSLocalizedDescriptionKey: msg])
+            }
+            onLog("[\(slog)] 卖求购 OK →\(blog) 持仓-1")
+            holdIds[sellerKey] = Array(holdings.dropFirst())
+            holdIds[buyerKey, default: []].append(dcId)
             pendingCancel = nil
             pendingCancelUuid = nil
-            throw NSError(domain: "ring", code: 2, userInfo: [NSLocalizedDescriptionKey: "卖家无可用持仓"])
+            return true
+        } catch {
+            // 匹配/持仓/卖出任一失败：取消本步已支付求购，避免下一单覆盖后留下孤儿单
+            _ = await PurchasePlaceClient.cancelBestEffort(token: buyer.token, placed: placed)
+            onLog("[\(blog)] 本步未成交，已尝试取消求购单")
+            pendingCancel = nil
+            pendingCancelUuid = nil
+            throw error
         }
-        let dcId = holdings[0]
-        onLog("[\(slog)] 卖求购 deal dcId=\(dcId) → \(blog) …")
-        let (ok, msg) = await PrecisionBrowse.sell(
-            token: seller.token,
-            orderId: orderId,
-            orderRelationId: relId,
-            digitalCollectionId: dcId,
-            consignPassword: seller.consignPassword
-        )
-        if !ok {
-            onLog("[\(slog)] 卖求购失败: \(msg)")
-            throw NSError(domain: "ring", code: 3, userInfo: [NSLocalizedDescriptionKey: msg])
+    }
+
+    private func flushPendingCancel(byKey: [String: IboxAccount], reason: String) async {
+        if let (key, oid) = pendingCancel, let tok = byKey[key]?.token, oid > 0 {
+            _ = await PurchasePlaceClient.cancel(token: tok, orderId: oid)
+            onLog("[\(byKey[key]?.displayLabel() ?? key)] \(reason)取消未成交求购 id=\(oid)")
         }
-        onLog("[\(slog)] 卖求购 OK →\(blog) 持仓-1")
-        holdIds[sellerKey] = Array(holdings.dropFirst())
-        holdIds[buyerKey, default: []].append(dcId)
         pendingCancel = nil
+        if let (key, uuid) = pendingCancelUuid, let tok = byKey[key]?.token, !uuid.isEmpty {
+            _ = await PurchasePlaceClient.cancelBestEffort(
+                token: tok,
+                placed: .init(orderId: 0, orderUuid: uuid, orderRelationId: 0, paid: false, message: "")
+            )
+            onLog("[\(byKey[key]?.displayLabel() ?? key)] \(reason)取消未成交求购 uuid=\(String(uuid.prefix(16)))")
+        }
         pendingCancelUuid = nil
-        return true
     }
 
     private func probeAll(byKey: [String: IboxAccount], holdIds: inout [String: [Int64]]) async {
