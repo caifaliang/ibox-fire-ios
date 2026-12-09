@@ -66,6 +66,15 @@ enum PurchaseRingSelect {
             || m.contains("密码失效")
     }
 
+    /// HTTP 429 / 业务过密文案：拉长步间间隔，勿当账号异常停机。
+    static func isRateLimited(_ message: String?) -> Bool {
+        guard let m = message, !m.isEmpty else { return false }
+        return m.contains("429")
+            || m.contains("过于频繁")
+            || m.contains("请稍后再试")
+            || m.contains("请求过密")
+    }
+
     static func issuePhone(message: String?, sellerPhone: String, buyerPhone: String) -> String {
         let m = message ?? ""
         return m.contains("寄售") ? sellerPhone : buyerPhone

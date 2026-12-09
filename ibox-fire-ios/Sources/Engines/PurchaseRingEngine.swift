@@ -135,6 +135,12 @@ final class PurchaseRingEngine: @unchecked Sendable {
                 let label = byKey[issueKey]?.displayLabel() ?? issueKey
                 onLog("[全局] 账号异常已停止 · \(label) · \(hint) · 请到「上号」改支付/寄售密码后重试")
                 break
+            } else if PurchaseRingSelect.isRateLimited(failMsg) {
+                // 429 属节奏问题，不计入连续失败；对齐 BuyEngine 普通冷却 15s
+                consecutiveFails = 0
+                let cool = max(cfg.stepGapMs * 12, 15_000)
+                onLog("[全局] 请求过密，冷却 \(cool / 1000)s 后继续")
+                await sleepMs(cool)
             } else {
                 consecutiveFails += 1
                 if consecutiveFails >= PurchaseRingSelect.maxConsecutiveFails {

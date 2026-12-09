@@ -63,9 +63,8 @@ enum PurchasePlaceClient {
         onLog("求购单已创建 id=\(parsed.orderId) uuid=\(String(parsed.orderUuid.prefix(20))) rel=\(parsed.orderRelationId)")
 
         let payKey = parsed.orderUuid.isEmpty ? "\(parsed.orderId)" : parsed.orderUuid
-        // 建单后稍等再拉收银台（偶发立刻 gain 无 link）
+        // 建单后稍等再付（偶发立刻 gain 无 link）；收银台只在 pay 内拉一次，避免重复 gain
         try? await Task.sleep(nanoseconds: 400_000_000)
-        _ = await HfpayPayer.cashiersLink(ibox: ibox, orderId: payKey)
         let payer = HfpayPayer(iboxToken: token)
         let outcome = await payer.pay(ibox: ibox, orderId: payKey, payPassword: payPassword)
         if !outcome.ok {
