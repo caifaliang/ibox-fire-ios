@@ -1223,26 +1223,28 @@ final class ApiRepository {
         }
     }
 
-    // MARK: - 爬仓：活动市场（本机经站点代拉）+ 模拟仓
+    // MARK: - 爬仓：活动市场（本机直连 sail-api，不经站点代拉）+ 模拟仓
 
     func fetchIboxSegments(iboxToken: String, timeRange: Int = 0) async throws -> [IboxSegment] {
-        // Token 走 X-Ibox-Token，避免 JWT 进 query 被截断（旧包 urlQueryAllowed 会坏 +/=）
         let tok = JwtUtil.normalize(iboxToken)
         guard !tok.isEmpty else {
             throw NSError(domain: "market", code: 1, userInfo: [NSLocalizedDescriptionKey: "请先登录 iBox"])
         }
-        let url = URL(string: "\(base())/snipe/ibox-segments?timeRange=\(timeRange)")!
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.setValue(tok, forHTTPHeaderField: "X-Ibox-Token")
-        req.setValue(JwtUtil.bearer(tok), forHTTPHeaderField: "Authorization")
-        let (data, _) = try await siteSession(timeout: 25).data(for: req)
-        let o = jsonObject(data)
-        guard o["status"] as? String == "ok" else {
-            throw NSError(domain: "market", code: 1, userInfo: [NSLocalizedDescriptionKey: o["message"] as? String ?? "segments fail"])
+        let path = "/public-service/markets/segments?timeRange=\(timeRange)&pageNo=1&pageSize=50"
+        let data = try await iboxGet(path, token: tok)
+        let code = JSONX.code(data)
+        if code == 401 || code == 403 {
+            throw NSError(domain: "market", code: Int(code), userInfo: [NSLocalizedDescriptionKey: JwtUtil.authExpiredTip])
         }
-        let arr = o["segments"] as? [[String: Any]] ?? (o["segments"] as? [Any])?.compactMap { $0 as? [String: Any] } ?? []
-        return arr.compactMap { s in
+        let list = JSONX.dataList(data)
+        if list.isEmpty && code != 0 {
+            throw NSError(
+                domain: "market",
+                code: Int(code),
+                userInfo: [NSLocalizedDescriptionKey: JSONX.message(data).isEmpty ? "segments fail" : JSONX.message(data)]
+            )
+        }
+        return list.compactMap { s in
             let name = JSONX.stringVal(s["name"])
             guard !name.isEmpty else { return nil }
             return IboxSegment(id: JSONX.int64Val(s["id"]) ?? 0, name: name)
@@ -1265,42 +1267,103 @@ final class ApiRepository {
         guard !tok.isEmpty else {
             throw NSError(domain: "market", code: 1, userInfo: [NSLocalizedDescriptionKey: "请先登录 iBox"])
         }
-        var qs = "timeRange=\(timeRange)&pageNo=\(pageNo)&pageSize=\(pageSize)"
-            + "&segmentId=\(segmentId)&sortField=\(sortField)&sortType=\(sortType)"
-            + "&expandCollections=\(expandCollections)"
-        let kw = name.trimmingCharacters(in: .whitespaces)
-        if !kw.isEmpty { qs += "&name=\(qEnc(kw))" }
-        let url = URL(string: "\(base())/snipe/ibox-market?\(qs)")!
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.setValue(tok, forHTTPHeaderField: "X-Ibox-Token")
-        req.setValue(JwtUtil.bearer(tok), forHTTPHeaderField: "Authorization")
-        let (data, _) = try await siteSession(timeout: 45).data(for: req)
-        let o = jsonObject(data)
-        guard o["status"] as? String == "ok" else {
-            throw NSError(domain: "market", code: 1, userInfo: [NSLocalizedDescriptionKey: o["message"] as? String ?? "market fail"])
+        let v2sf = (sortField == 2) ? "volume" : "floorPrice"
+        let v2sort = (sortType == 0) ? "desc" : "asc"
+        var path = "/public-service/v2/markets?pageNo=\(pageNo)&pageSize=\(pageSize)"
+            + "&sortField=\(v2sf)&sort=\(v2sort)&timeRange=\(timeRange)"
+        if segmentId != -1 {
+            path += "&segmentId=\(segmentId)"
         }
-        let arr = o["items"] as? [[String: Any]] ?? (o["items"] as? [Any])?.compactMap { $0 as? [String: Any] } ?? []
-        let items: [IboxMarketItem] = arr.compactMap { it in
-            let id = JSONX.int64Val(it["id"]) ?? 0
-            guard id > 0 else { return nil }
-            let cover = JSONX.stringVal(it["coverPicUrl"]).isEmpty
-                ? JSONX.stringVal(it["coverUrl"])
-                : JSONX.stringVal(it["coverPicUrl"])
-            return IboxMarketItem(
-                id: id,
-                name: JSONX.stringVal(it["name"]),
-                coverPicUrl: cover,
-                floorPrice: JSONX.doubleVal(it["floorPrice"]) ?? 0,
-                issueNum: JSONX.int64Val(it["issueNum"]) ?? 0,
-                circulationNum: JSONX.int64Val(it["circulationNum"]) ?? 0,
-                tradeVolume: JSONX.int64Val(it["tradeVolume"]) ?? 0
-            )
+        let kw = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !kw.isEmpty {
+            path += "&name=\(qEnc(kw))"
         }
-        return IboxMarketPage(
-            items: items,
-            hasMore: o["hasMore"] as? Bool ?? false,
-            total: Int(JSONX.int64Val(o["total"]) ?? Int64(items.count))
+        let data = try await iboxGet(path, token: tok)
+        let code = JSONX.code(data)
+        if code == 401 || code == 403 {
+            throw NSError(domain: "market", code: Int(code), userInfo: [NSLocalizedDescriptionKey: JwtUtil.authExpiredTip])
+        }
+        let raw = JSONX.dataList(data)
+        if code != 0 && raw.isEmpty {
+            throw NSError(domain: "market", code: Int(code), userInfo: [NSLocalizedDescriptionKey: JSONX.message(data).isEmpty ? "market fail" : JSONX.message(data)])
+        }
+        let flat = try await expandMarketRows(raw, token: tok, timeRange: timeRange, mode: expandCollections)
+        var items = flat.compactMap { Self.mapMarketItem($0) }
+        // 对齐站点代拉：按成交量/地板排序
+        if sortField == 2 {
+            items.sort {
+                if $0.tradeVolume != $1.tradeVolume { return sortType == 0 ? $0.tradeVolume > $1.tradeVolume : $0.tradeVolume < $1.tradeVolume }
+                return $0.id < $1.id
+            }
+        } else {
+            items.sort {
+                if $0.floorPrice != $1.floorPrice { return sortType == 0 ? $0.floorPrice > $1.floorPrice : $0.floorPrice < $1.floorPrice }
+                return $0.id < $1.id
+            }
+        }
+        let d = JSONX.dataDict(data)
+        var hasMore = d["hasMore"] as? Bool ?? false
+        if !hasMore && raw.count >= pageSize { hasMore = true }
+        let total = Int(JSONX.int64Val(d["total"]) ?? Int64(items.count))
+        return IboxMarketPage(items: items, hasMore: hasMore, total: total)
+    }
+
+    /// 合集展开：0=丢掉合集壳 1=全量 2=轻量(最多8合集×UNFOCUSED×2页)
+    private func expandMarketRows(
+        _ raw: [[String: Any]],
+        token: String,
+        timeRange: Int,
+        mode: Int
+    ) async throws -> [[String: Any]] {
+        if mode == 0 {
+            return raw.filter { JSONX.stringVal($0["itemType"]) != "collection" }
+        }
+        let light = mode == 2
+        let maxCollections = light ? 8 : 999
+        let maxPages = light ? 2 : 12
+        let filters = light ? ["UNFOCUSED"] : ["UNFOCUSED", "FOCUSED"]
+        var out: [[String: Any]] = []
+        var seen = Set<Int64>()
+        for it in raw {
+            if JSONX.stringVal(it["itemType"]) != "collection" {
+                out.append(it)
+                continue
+            }
+            let cid = JSONX.int64Val(it["itemId"]) ?? JSONX.int64Val(it["id"]) ?? 0
+            guard cid > 0, !seen.contains(cid), seen.count < maxCollections else { continue }
+            seen.insert(cid)
+            var kids: [[String: Any]] = []
+            for ff in filters {
+                for pg in 1...maxPages {
+                    let ap = "/public-service/v2/markets/collections/\(cid)/albums?timeRange=\(timeRange)&focusFilter=\(ff)&pageNo=\(pg)&pageSize=20"
+                    let ad = try await iboxGet(ap, token: token)
+                    let lst = JSONX.dataList(ad)
+                    kids.append(contentsOf: lst)
+                    let more = JSONX.dataDict(ad)["hasMore"] as? Bool ?? false
+                    if lst.isEmpty || lst.count < 20 || !more { break }
+                }
+            }
+            if !kids.isEmpty {
+                out.append(contentsOf: kids)
+            }
+        }
+        return out
+    }
+
+    private static func mapMarketItem(_ it: [String: Any]) -> IboxMarketItem? {
+        let id = JSONX.int64Val(it["itemId"]) ?? JSONX.int64Val(it["id"]) ?? 0
+        guard id > 0 else { return nil }
+        let cover = JSONX.stringVal(it["coverUrl"]).isEmpty
+            ? JSONX.stringVal(it["coverPicUrl"])
+            : JSONX.stringVal(it["coverUrl"])
+        return IboxMarketItem(
+            id: id,
+            name: JSONX.stringVal(it["name"]),
+            coverPicUrl: cover,
+            floorPrice: JSONX.doubleVal(it["floorPrice"]) ?? 0,
+            issueNum: JSONX.int64Val(it["issueAmount"]) ?? JSONX.int64Val(it["issueNum"]) ?? 0,
+            circulationNum: JSONX.int64Val(it["circulation"]) ?? JSONX.int64Val(it["circulationNum"]) ?? 0,
+            tradeVolume: JSONX.int64Val(it["volume"]) ?? JSONX.int64Val(it["tradeVolume"]) ?? 0
         )
     }
 

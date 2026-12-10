@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.31",
-  "build": "42",
-  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=42",
-  "notes": "活动市场：Token 改 header 传递；线上假 b41 已替换",
+  "versionName": "1.0.32",
+  "build": "43",
+  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=43",
+  "notes": "活动市场改为本机直连 sail-api，不再经站点代拉",
   "force": true
 }

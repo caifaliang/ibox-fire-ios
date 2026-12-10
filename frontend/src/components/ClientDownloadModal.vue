@@ -110,7 +110,7 @@ watch(() => store.user, (u) => {
               </div>
               <div class="min-w-0 flex-1">
                 <div class="text-[14px] font-medium text-slate-900">iOS 科技版</div>
-                                <div class="text-[12px] text-slate-400">ibox-fire.ipa 1.0.31 · 需侧载签名</div>
+                                <div class="text-[12px] text-slate-400">ibox-fire.ipa 1.0.32 · 需侧载签名</div>
               </div>
               <span class="shrink-0 text-[13px] font-medium text-zinc-900">下载 ›</span>
             </a>
