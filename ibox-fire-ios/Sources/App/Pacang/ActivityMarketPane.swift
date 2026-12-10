@@ -205,10 +205,12 @@ struct ActivityMarketPane: View {
             loadingMore = false
         }
         do {
+            // 对齐 APK：板块失败不挡行情列表
             if segments.isEmpty {
-                let segs = try await vm.api.fetchIboxSegments(iboxToken: token)
-                segments = segs.filter {
-                    $0.name.trimmingCharacters(in: .whitespaces) != "全部" && $0.id != -1 && $0.id != 0
+                if let segs = try? await vm.api.fetchIboxSegments(iboxToken: token) {
+                    segments = segs.filter {
+                        $0.name.trimmingCharacters(in: .whitespaces) != "全部" && $0.id != -1 && $0.id != 0
+                    }
                 }
             }
             let pageData = try await vm.api.fetchIboxMarket(

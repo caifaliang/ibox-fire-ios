@@ -221,6 +221,13 @@ final class ApiRepository {
 
     private func base() -> String { siteBase.trimmingCharacters(in: CharacterSet(charactersIn: "/")) }
 
+    /// 对齐 Android `URLEncoder.encode`：JWT 里的 `/+=` 必须编码，`.urlQueryAllowed` 会漏掉导致 token 截断。
+    private func qEnc(_ s: String) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
+    }
+
     private func siteSession(timeout: TimeInterval = 12) -> URLSession {
         let c = URLSessionConfiguration.ephemeral
         c.timeoutIntervalForRequest = timeout
@@ -1219,8 +1226,7 @@ final class ApiRepository {
     // MARK: - 爬仓：活动市场（本机经站点代拉）+ 模拟仓
 
     func fetchIboxSegments(iboxToken: String, timeRange: Int = 0) async throws -> [IboxSegment] {
-        let enc = iboxToken.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? iboxToken
-        let url = URL(string: "\(base())/snipe/ibox-segments?token=\(enc)&timeRange=\(timeRange)")!
+        let url = URL(string: "\(base())/snipe/ibox-segments?token=\(qEnc(iboxToken))&timeRange=\(timeRange)")!
         let (data, _) = try await siteSession(timeout: 25).data(from: url)
         let o = jsonObject(data)
         guard o["status"] as? String == "ok" else {
@@ -1246,12 +1252,11 @@ final class ApiRepository {
         /// 0=不展开 1=全量 2=轻量(App)
         expandCollections: Int = 2
     ) async throws -> IboxMarketPage {
-        let enc = { (s: String) in s.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? s }
-        var qs = "token=\(enc(token))&timeRange=\(timeRange)&pageNo=\(pageNo)&pageSize=\(pageSize)"
+        var qs = "token=\(qEnc(token))&timeRange=\(timeRange)&pageNo=\(pageNo)&pageSize=\(pageSize)"
             + "&segmentId=\(segmentId)&sortField=\(sortField)&sortType=\(sortType)"
             + "&expandCollections=\(expandCollections)"
         let kw = name.trimmingCharacters(in: .whitespaces)
-        if !kw.isEmpty { qs += "&name=\(enc(kw))" }
+        if !kw.isEmpty { qs += "&name=\(qEnc(kw))" }
         let url = URL(string: "\(base())/snipe/ibox-market?\(qs)")!
         let (data, _) = try await siteSession(timeout: 45).data(from: url)
         let o = jsonObject(data)
@@ -1286,8 +1291,7 @@ final class ApiRepository {
         guard groupId > 0 else {
             throw NSError(domain: "consign", code: 1, userInfo: [NSLocalizedDescriptionKey: "groupId required"])
         }
-        let enc = token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? token
-        let url = URL(string: "\(base())/snipe/ibox-consign?token=\(enc)&group_id=\(groupId)")!
+        let url = URL(string: "\(base())/snipe/ibox-consign?token=\(qEnc(token))&group_id=\(groupId)")!
         let (data, _) = try await siteSession(timeout: 25).data(from: url)
         let o = jsonObject(data)
         let ok = o["status"] as? String == "ok" || (o["code"] as? Int) == 0
