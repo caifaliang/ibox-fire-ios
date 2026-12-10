@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.29",
-  "build": "40",
-  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=40",
-  "notes": "修活动市场：JWT query 编码对齐 APK，板块失败不挡列表",
+  "versionName": "1.0.30",
+  "build": "41",
+  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=41",
+  "notes": "爬仓对齐APK：默认大盘成交；活动市场JWT编码修复",
   "force": true
 }

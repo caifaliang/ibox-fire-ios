@@ -1,10 +1,10 @@
 import SwiftUI
 
-/// 爬仓整页：市场 | 持仓市值；市场下 活动市场 | 模拟仓；点藏品进详情。
+/// 爬仓整页：市场 | 持仓市值；市场下 大盘成交 | 活动市场 | 模拟仓（对齐 APK）。
 struct PacangHost: View {
     @EnvironmentObject var vm: AppViewModel
     @State private var primary = "market" // market | holdings
-    @State private var marketSub = "activity" // activity | paper
+    @State private var marketSub = "platform" // platform | activity | paper
     @State private var detail: IboxMarketItem?
 
     var body: some View {
@@ -19,7 +19,11 @@ struct PacangHost: View {
                 )
                 if primary == "market" {
                     segment(
-                        options: [("activity", "活动市场"), ("paper", "模拟仓")],
+                        options: [
+                            ("platform", "大盘成交"),
+                            ("activity", "活动市场"),
+                            ("paper", "模拟仓"),
+                        ],
                         selected: $marketSub,
                         compact: true
                     )
@@ -31,6 +35,10 @@ struct PacangHost: View {
                             .padding(.horizontal, 4)
                     } else if marketSub == "paper" {
                         PaperTradingPane()
+                    } else if marketSub == "platform" {
+                        PlatformTradesPane { row in
+                            detail = row
+                        }
                     } else {
                         ActivityMarketPane { row in
                             detail = row
