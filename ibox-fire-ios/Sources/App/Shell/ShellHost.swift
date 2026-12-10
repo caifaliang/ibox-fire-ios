@@ -91,13 +91,15 @@ struct ShellHost: View {
                     Spacer()
                     LiveJobDock(
                         label: dock,
+                        jobCount: runner.runningKinds.count,
                         onOpen: { shellTab = .running },
                         onStop: {
                             if let k = runner.runningKinds.sorted().first,
                                let kind = TaskKind(rawValue: k) {
                                 vm.stopTask(kind)
                             }
-                        }
+                        },
+                        onStopAll: { vm.stopAllTasks() }
                     )
                     .padding(.bottom, 64)
                 }

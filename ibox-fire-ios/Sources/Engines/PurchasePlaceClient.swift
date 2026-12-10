@@ -1,7 +1,21 @@
 import Foundation
 
-/// 本机顶求购：创建 advance-orders → 收银台 → Hfpay 自动付 → 可选取消。
+/**
+ * 本机顶求购：创建 advance-orders → 收银台 → Hfpay 自动付 → 官方 cancel。
+ *
+ * 官方取消（HAR）：`POST /order-service/advance-orders/{数字id}/cancel`
+ * 建单返回的 orderId 常为 **UUID 字符串**，数字 id 在详情
+ * `GET /order-service/purchase-consignment-orders/{uuid}` 的 `id` 字段。
+ */
 enum PurchasePlaceClient {
+    /// 未完成、会锁余额的状态：0 待付、2 已付待转入。8=退款中不重复取消。
+    static let openLockStatuses: [Int64] = [0, 2]
+
+    /// 官方取消路径（HAR：POST …/order-service/advance-orders/{数字id}/cancel）。
+    static func officialCancelPath(orderId: Int64) -> String {
+        "/order-service/advance-orders/\(orderId)/cancel"
+    }
+
     struct Placed: Equatable {
         var orderId: Int64
         var orderUuid: String
@@ -26,12 +40,9 @@ enum PurchasePlaceClient {
         guard !payPassword.trimmingCharacters(in: .whitespaces).isEmpty else { throw err("缺少支付密码") }
 
         let ibox = client(token)
-        // 先清本 GID 未完成求购（待付0 + 已付待转入2），避免多单锁余额触发 C00115
-        let cleared = await cancelOpenForGroup(token: token, groupId: groupId)
-        onLog(cleared > 0 ? "已清理本藏品未完成求购 \(cleared) 单" : "无待清理求购单")
-        if cleared > 0 {
-            try? await Task.sleep(nanoseconds: 600_000_000)
-        }
+        // 硬约束：下单前本 GID 不得再有锁余额求购（C00115 主因）
+        try await ensureCleanBeforePlace(token: token, groupId: groupId, onLog: onLog)
+
         _ = await ibox.get(
             "/public-market-service/digital-collection-groups/\(groupId)/purchase-consignment-info?configType=1"
         )
@@ -46,6 +57,7 @@ enum PurchasePlaceClient {
         let createR = await ibox.postJson("/order-create-service/advance-orders", body: body)
         let code = JSONX.code(createR)
         if code != 0 {
+            _ = await cancelOpenForGroup(token: token, groupId: groupId)
             let msg = JSONX.message(createR)
             throw err(String((msg.isEmpty ? "求购下单失败 c=\(code)" : msg).prefix(120)))
         }
@@ -66,10 +78,13 @@ enum PurchasePlaceClient {
         if parsed.orderId <= 0 && parsed.orderUuid.isEmpty {
             throw err("下单成功但未返回订单号")
         }
-        onLog("求购单已创建 id=\(parsed.orderId) uuid=\(String(parsed.orderUuid.prefix(20))) rel=\(parsed.orderRelationId)")
+        // 建单后立刻解析数字 id（官方 cancel / 卖求购都要）
+        parsed = await resolveNumericId(token: token, placed: parsed, onLog: onLog)
+        onLog(
+            "求购单已创建 id=\(parsed.orderId) uuid=\(String(parsed.orderUuid.prefix(20))) rel=\(parsed.orderRelationId)"
+        )
 
         let payKey = parsed.orderUuid.isEmpty ? "\(parsed.orderId)" : parsed.orderUuid
-        // 建单后稍等再付（偶发立刻 gain 无 link）；收银台只在 pay 内拉，求购优先 type=1
         try? await Task.sleep(nanoseconds: 400_000_000)
         let payer = HfpayPayer(iboxToken: token)
         let outcome = await payer.pay(
@@ -79,25 +94,24 @@ enum PurchasePlaceClient {
             preferPurchase: true
         )
         if !outcome.ok {
-            _ = await cancelBestEffort(token: token, placed: parsed)
-            // C00115 常因仍有未付/待转入单占余额：再扫一遍清理
-            let tip = outcome.detail
-            if tip.contains("C00115") || tip.contains("余额") || tip.contains("不足") {
-                let again = await cancelOpenForGroup(token: token, groupId: groupId)
-                if again > 0 {
-                    onLog("支付失败后补清理未完成求购 \(again) 单")
-                }
+            let cancelled = await cancelBestEffort(token: token, placed: parsed)
+            onLog(cancelled ? "支付失败已取消求购单 id=\(parsed.orderId)" : "支付失败取消求购未确认")
+            let again = await cancelOpenForGroup(token: token, groupId: groupId)
+            if again > 0 {
+                onLog("支付失败后补清理未完成求购 \(again) 单")
             }
-            onLog("支付失败已尝试取消求购单")
             throw err("自动支付失败: \(outcome.detail)")
         }
+        // 支付成功后再补一次数字 id（详情里 status 常变为 2）
+        var paid = parsed
+        paid.paid = true
+        paid = await resolveNumericId(token: token, placed: paid, onLog: onLog)
         onLog("自动支付成功 \(outcome.detail)")
-        parsed.paid = true
-        parsed.message = "顶求购成功并已支付"
-        return parsed
+        paid.message = "顶求购成功并已支付"
+        return paid
     }
 
-    /// 买家侧已付求购（status=2）按 uuid 取数字 id/relation，避免扫全市场列表。
+    /// 买家侧已付求购（status=2）按 uuid 取数字 id/relation。
     static func findPaidByUuid(token: String, groupId: Int64, uuid: String) async -> Placed? {
         let wantRaw = uuid.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !wantRaw.isEmpty else { return nil }
@@ -114,15 +128,18 @@ enum PurchasePlaceClient {
                 let placed = parseCreate(row)
                 let u = placed.orderUuid.replacingOccurrences(of: "-", with: "").lowercased()
                 let idHit = placed.orderId > 0 && "\(placed.orderId)" == wantRaw
-                if (u == want || idHit), placed.orderId > 0, placed.orderRelationId > 0 {
-                    let gid = JSONX.int64Val(row["groupId"])
-                        ?? JSONX.int64Val((row["productPreview"] as? [String: Any])?["groupId"])
-                        ?? 0
+                if (u == want || idHit), placed.orderId > 0 {
+                    let gid = rowGroupId(row)
+                    // 列表有 GID 才过滤；官方列表常无 GID，uuid 命中即用
                     if groupId > 0, gid > 0, gid != groupId { continue }
                     return placed
                 }
             }
             if list.count < 20 { break }
+        }
+        // 列表未命中：uuid 直查详情
+        if let detail = await fetchDetailByUuid(token: token, uuid: wantRaw), detail.orderId > 0 {
+            return detail
         }
         return nil
     }
@@ -131,8 +148,7 @@ enum PurchasePlaceClient {
     static func cancelOpenForGroup(token: String, groupId: Int64) async -> Int {
         guard groupId > 0 else { return 0 }
         var cancelled = 0
-        // orderType=1 为求购；待付与已付待转入都会占余额
-        for status in [Int64(0), Int64(2)] {
+        for status in openLockStatuses {
             cancelled += await cancelOrders(
                 token: token,
                 groupId: groupId,
@@ -143,15 +159,78 @@ enum PurchasePlaceClient {
         return cancelled
     }
 
+    /// 统计本 GID 仍处于锁余额状态的求购笔数。
+    static func countOpenForGroup(token: String, groupId: Int64) async -> Int {
+        guard groupId > 0 else { return 0 }
+        var n = 0
+        for status in openLockStatuses {
+            n += await listOpenOrders(
+                token: token,
+                groupId: groupId,
+                orderStatus: status,
+                orderType: 1
+            ).count
+        }
+        return n
+    }
+
+    /// 下单前必须干净：清两轮；仍有挂单则报错，避免再叠单触发 C00115。
+    static func ensureCleanBeforePlace(
+        token: String,
+        groupId: Int64,
+        onLog: @escaping (String) -> Void = { _ in }
+    ) async throws {
+        var cleared = await cancelOpenForGroup(token: token, groupId: groupId)
+        onLog(cleared > 0 ? "已清理本藏品未完成求购 \(cleared) 单" : "无待清理求购单")
+        if cleared > 0 {
+            try? await Task.sleep(nanoseconds: 700_000_000)
+        }
+        var left = await countOpenForGroup(token: token, groupId: groupId)
+        if left > 0 {
+            onLog("仍有 \(left) 笔未完成求购，再清一轮…")
+            cleared = await cancelOpenForGroup(token: token, groupId: groupId)
+            onLog("第二轮清理 \(cleared) 单")
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            left = await countOpenForGroup(token: token, groupId: groupId)
+        }
+        if left > 0 {
+            throw err("本藏品仍有 \(left) 笔未完成求购（锁余额），已中止下单，请手动确认求购页后重试")
+        }
+    }
+
     private static func cancelOrders(
         token: String,
         groupId: Int64,
         orderStatus: Int64,
         orderType: Int64
     ) async -> Int {
-        let ibox = client(token)
         var cancelled = 0
-        for page in 1...5 {
+        let rows = await listOpenOrders(
+            token: token,
+            groupId: groupId,
+            orderStatus: orderStatus,
+            orderType: orderType
+        )
+        for row in rows {
+            let placed = parseCreate(row)
+            if placed.orderId <= 0 && placed.orderUuid.isEmpty { continue }
+            if await cancelBestEffort(token: token, placed: placed) {
+                cancelled += 1
+            }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        return cancelled
+    }
+
+    private static func listOpenOrders(
+        token: String,
+        groupId: Int64,
+        orderStatus: Int64,
+        orderType: Int64
+    ) async -> [[String: Any]] {
+        let ibox = client(token)
+        var out: [[String: Any]] = []
+        for page in 1...8 {
             let path =
                 "/order-service/purchase-consignment-orders?pageNo=\(page)&pageSize=20&orderStatus=\(orderStatus)&orderType=\(orderType)"
             var resp: [String: Any] = [:]
@@ -164,7 +243,6 @@ enum PurchasePlaceClient {
                     break
                 }
                 let msg = JSONX.message(resp)
-                // 列表过密时短歇重试，勿直接放弃清理（否则易触发 C00115）
                 if code == 429 || msg.contains("429") || msg.contains("频繁") {
                     try? await Task.sleep(nanoseconds: UInt64(800 * (attempt + 1)) * 1_000_000)
                     continue
@@ -175,69 +253,100 @@ enum PurchasePlaceClient {
             let list = JSONX.dataList(resp)
             if list.isEmpty { break }
             for row in list {
-                let gid = JSONX.int64Val(row["groupId"])
-                    ?? JSONX.int64Val(row["digitalCollectionGroupId"])
-                    ?? JSONX.int64Val(JSONX.dataDict(row)["groupId"])
-                    ?? 0
-                // 部分回包 groupId 在 productPreview 里
-                let previewGid = JSONX.int64Val((row["productPreview"] as? [String: Any])?["groupId"])
-                    ?? JSONX.int64Val((row["productPreview"] as? [String: Any])?["id"])
-                    ?? 0
-                let rowGid = gid > 0 ? gid : previewGid
-                if rowGid > 0, rowGid != groupId { continue }
-                // groupId 缺失时仍按 uuid/id 取消本页（仅当列表已按 type 过滤）
-                let placed = parseCreate(row)
-                if placed.orderUuid.isEmpty, placed.orderId <= 0 { continue }
-                if await cancelBestEffort(token: token, placed: placed) {
-                    cancelled += 1
-                }
+                let gid = rowGroupId(row)
+                // 列表项常无 groupId：无则保留
+                if gid > 0, gid != groupId { continue }
+                out.append(row)
             }
             if list.count < 20 { break }
         }
-        return cancelled
+        return out
     }
 
+    /// 官方路径：`/order-service/advance-orders/{数字id}/cancel`
     static func cancel(token: String, orderId: Int64) async -> Bool {
         guard orderId > 0 else { return false }
-        let r = await client(token).postJson(
-            "/order-create-service/advance-orders/\(orderId)/cancel",
-            body: [:]
-        )
+        let r = await client(token).postJson(officialCancelPath(orderId: orderId), body: [:])
         return JSONX.code(r) == 0
     }
 
+    /// 优先数字 id 官方 cancel；仅有 uuid 时先拉详情取 id。
+    /// 不再打错误的 purchase-consign-orders/.../cancel。
     static func cancelBestEffort(token: String, placed: Placed) async -> Bool {
-        if placed.orderId > 0, await cancel(token: token, orderId: placed.orderId) { return true }
-        let key = placed.orderUuid.trimmingCharacters(in: .whitespaces)
-        guard !key.isEmpty else { return false }
-        if key.allSatisfy(\.isNumber), let id = Int64(key), id > 0 {
+        var p = placed
+        if p.orderId <= 0 && !p.orderUuid.isEmpty {
+            p = await resolveNumericId(token: token, placed: p)
+        }
+        if p.orderId > 0, await cancel(token: token, orderId: p.orderId) { return true }
+        let key = p.orderUuid.trimmingCharacters(in: .whitespaces)
+        if !key.isEmpty, key.allSatisfy(\.isNumber), let id = Int64(key), id > 0 {
             if await cancel(token: token, orderId: id) { return true }
         }
-        let r = await client(token).postJson(
-            "/order-service/purchase-consign-orders/\(key)/cancel",
-            body: [:]
-        )
-        return JSONX.code(r) == 0
+        return false
     }
 
+    /// uuid → 详情数字 id（对齐官方取消前查单）。
+    static func resolveNumericId(
+        token: String,
+        placed: Placed,
+        onLog: @escaping (String) -> Void = { _ in }
+    ) async -> Placed {
+        if placed.orderId > 0 { return placed }
+        let uuid = placed.orderUuid.trimmingCharacters(in: .whitespaces)
+        guard !uuid.isEmpty else { return placed }
+        guard let detail = await fetchDetailByUuid(token: token, uuid: uuid) else { return placed }
+        if detail.orderId > 0 {
+            onLog("已解析求购数字 id=\(detail.orderId)（uuid=\(String(uuid.prefix(16)))）")
+        }
+        var out = placed
+        if detail.orderId > 0 { out.orderId = detail.orderId }
+        if !detail.orderUuid.isEmpty { out.orderUuid = detail.orderUuid }
+        if detail.orderRelationId > 0 { out.orderRelationId = detail.orderRelationId }
+        return out
+    }
+
+    static func fetchDetailByUuid(token: String, uuid: String) async -> Placed? {
+        let u = uuid.trimmingCharacters(in: .whitespaces)
+        guard !u.isEmpty else { return nil }
+        let resp = await client(token).get("/order-service/purchase-consignment-orders/\(u)")
+        guard JSONX.code(resp) == 0 else { return nil }
+        let data = JSONX.dataDict(resp)
+        return parseCreate(data)
+    }
+
+    private static func rowGroupId(_ row: [String: Any]) -> Int64 {
+        if let g = JSONX.int64Val(row["groupId"]), g > 0 { return g }
+        if let g = JSONX.int64Val(row["digitalCollectionGroupId"]), g > 0 { return g }
+        let preview = row["productPreview"] as? [String: Any]
+        if let g = JSONX.int64Val(preview?["groupId"]), g > 0 { return g }
+        if let g = JSONX.int64Val(preview?["id"]), g > 0 { return g }
+        return 0
+    }
+
+    /**
+     * 对齐网站/官方 H5：
+     * - 支付用 uuid；建单 `orderId` 常为 **字符串 UUID**（不能当 Long）
+     * - 列表/详情里纯数字 `id` 才是可 cancel 的数字单号
+     */
     static func parseCreate(_ data: [String: Any]) -> Placed {
         func from(_ o: [String: Any]) -> Placed {
-            let rawId = JSONX.stringVal(o["orderId"]).trimmingCharacters(in: .whitespaces)
-                .ifEmpty { JSONX.stringVal(o["id"]).trimmingCharacters(in: .whitespaces) }
+            let rawOrderId = JSONX.stringVal(o["orderId"]).trimmingCharacters(in: .whitespaces)
+            let rawId = JSONX.stringVal(o["id"]).trimmingCharacters(in: .whitespaces)
+            // 数字 id：优先字段 id，其次纯数字 orderId
             let numericId: Int64
             if !rawId.isEmpty, rawId.allSatisfy(\.isNumber) {
                 numericId = Int64(rawId) ?? 0
+            } else if !rawOrderId.isEmpty, rawOrderId.allSatisfy(\.isNumber) {
+                numericId = Int64(rawOrderId) ?? 0
             } else {
-                numericId = JSONX.int64Val(o["id"]).flatMap { $0 > 0 ? $0 : nil }
-                    ?? JSONX.int64Val(o["orderId"]).flatMap { $0 > 0 ? $0 : nil }
-                    ?? 0
+                numericId = JSONX.int64Val(o["id"]).flatMap { $0 > 0 ? $0 : nil } ?? 0
             }
             var uuid = JSONX.stringVal(o["orderUuid"])
                 .ifEmpty { JSONX.stringVal(o["orderUUId"]) }
                 .ifEmpty { JSONX.stringVal(o["uuid"]) }
                 .trimmingCharacters(in: .whitespaces)
-            if uuid.isEmpty, !rawId.isEmpty, !rawId.allSatisfy(\.isNumber) {
-                uuid = rawId
+            if uuid.isEmpty, !rawOrderId.isEmpty, !rawOrderId.allSatisfy(\.isNumber) {
+                uuid = rawOrderId
             }
             let rel = JSONX.int64Val(o["orderRelationId"]).flatMap { $0 > 0 ? $0 : nil }
                 ?? JSONX.int64Val(o["groupId"]).flatMap { $0 > 0 ? $0 : nil }

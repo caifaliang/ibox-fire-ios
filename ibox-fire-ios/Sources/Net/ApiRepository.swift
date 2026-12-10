@@ -944,16 +944,52 @@ final class ApiRepository {
         return (token, uid)
     }
 
-    func verifyIboxToken(_ token: String) throws -> (token: String, uid: Int64) {
+    /**
+     * 验活必须打真实接口：仅看 JWT exp 会把「未到点但已服务端作废」的票判成有效。
+     * 对齐 Android ApiRepository.verifyToken / 运营版。
+     */
+    func verifyIboxToken(_ token: String) async throws -> (token: String, uid: Int64) {
         let t = JwtUtil.normalize(token)
         guard !t.isEmpty, t.hasPrefix("eyJ") else {
             throw NSError(domain: "login", code: 1, userInfo: [NSLocalizedDescriptionKey: "Token 无效（未识别到 JWT）"])
         }
-        guard let uid = JwtUtil.uid(t) else { throw NSError(domain: "login", code: 2, userInfo: [NSLocalizedDescriptionKey: "JWT 无 userId"]) }
+        guard let uid = JwtUtil.uid(t) else {
+            throw NSError(domain: "login", code: 2, userInfo: [NSLocalizedDescriptionKey: "JWT 无 userId"])
+        }
         if JwtUtil.isExpired(t) {
             throw NSError(domain: "login", code: 3, userInfo: [NSLocalizedDescriptionKey: JwtUtil.authExpiredTip])
         }
-        return (t, uid)
+        let data = try await iboxGet(
+            "/ibox-synthesis-service-go/synthetic/activity/list?pageNo=1&pageSize=1",
+            token: t
+        )
+        let code = JSONX.code(data)
+        let msg = JSONX.message(data)
+        if code == 0 { return (t, uid) }
+        if JwtUtil.isAuthFail(code: code, message: msg) || looksLikeDeadToken(code: code, message: msg) {
+            throw NSError(
+                domain: "login",
+                code: 4,
+                userInfo: [NSLocalizedDescriptionKey: msg.isEmpty ? "Token 已失效" : msg]
+            )
+        }
+        // 非鉴权业务错（限流等）：仍算票可用
+        if code > 0 { return (t, uid) }
+        throw NSError(
+            domain: "login",
+            code: 5,
+            userInfo: [NSLocalizedDescriptionKey: msg.isEmpty ? "验活失败 code=\(code)" : msg]
+        )
+    }
+
+    private func looksLikeDeadToken(code: Int64, message: String) -> Bool {
+        if code == 401 || code == 403 { return true }
+        let m = message
+        if m.contains("密码错误") { return true }
+        if m.localizedCaseInsensitiveContains("token无效") { return true }
+        if m.contains("Token无效") || m.contains("Token 无效") { return true }
+        if m.localizedCaseInsensitiveContains("token") && m.contains("无效") { return true }
+        return false
     }
 
     // MARK: - iBox 直连 API

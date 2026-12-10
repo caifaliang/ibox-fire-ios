@@ -1313,7 +1313,7 @@ struct RingPane: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("账号池全员(≤20) · 固定价×1 · 买家计次")
+                Text("账号池全员(≤20) · 固定价×1 · 买家计次 · 进 H5 不杀任务")
                     .font(.caption2)
                     .foregroundStyle(Palette.textMuted)
                 Spacer()
@@ -1408,6 +1408,17 @@ struct RingPane: View {
                     onStart: { vm.startRing() },
                     onStop: { runner.stop(.ring) }
                 )
+                if runner.isRunning(.ring) {
+                    Button {
+                        Haptics.warn()
+                        vm.stopAllTasks()
+                    } label: {
+                        Text("全部停止（含其它任务）")
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.bordered)
+                }
             }
         }
         .onAppear { vm.refreshIboxAccounts() }
@@ -1597,6 +1608,9 @@ struct PrecisionPane: View {
                             .font(.caption)
                             .foregroundStyle(ok ? Color.green : (bad ? Color.red : Color.secondary))
                     }
+                    let canPrecision = !vm.precisionRunning && vm.isVip
+                        && vm.precisionSelectedOrder != nil
+                        && vm.precisionSelectedHoldingId > 0
                     Button {
                         vm.doPrecisionSell()
                     } label: {
@@ -1605,7 +1619,17 @@ struct PrecisionPane: View {
                             .padding(.vertical, 12)
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(vm.precisionRunning || !vm.isVip || vm.precisionSelectedHoldingId <= 0)
+                    .disabled(!canPrecision)
+                    if !canPrecision && !vm.precisionRunning {
+                        Text(
+                            !vm.isVip ? "需 VIP 才能精准卖出"
+                                : vm.precisionSelectedOrder == nil ? "请先匹配/选择求购单"
+                                : vm.precisionSelectedHoldingId <= 0 ? "请先加载并点选一件持仓"
+                                : ""
+                        )
+                        .font(.caption)
+                        .foregroundStyle(Palette.textMuted)
+                    }
                 }
             }
         }

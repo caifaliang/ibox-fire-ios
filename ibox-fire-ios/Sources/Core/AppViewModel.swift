@@ -868,7 +868,7 @@ final class AppViewModel: ObservableObject {
                 persistActiveIboxPasswordsFromUi()
                 buyPayPwd = ""
                 consignPwd = ""
-                let (token, uid) = try api.verifyIboxToken(raw)
+                let (token, uid) = try await api.verifyIboxToken(raw)
                 iboxToken = token
                 iboxLoggedIn = true
                 // 禁止沿用上一号手机号：Token 登录本身没有短信手机号
@@ -1217,7 +1217,7 @@ final class AppViewModel: ObservableObject {
         iboxAccountMsg = "验活中…"
         Task {
             do {
-                _ = try api.verifyIboxToken(acc.token)
+                _ = try await api.verifyIboxToken(acc.token)
                 accountStore.update(id) {
                     var a = $0
                     a.alive = true
@@ -1255,7 +1255,7 @@ final class AppViewModel: ObservableObject {
             var live = 0
             for (i, acc) in list.enumerated() {
                 do {
-                    _ = try api.verifyIboxToken(acc.token)
+                    _ = try await api.verifyIboxToken(acc.token)
                     live += 1
                     accountStore.update(acc.id) {
                         var a = $0

@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.32",
-  "build": "43",
-  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=43",
-  "notes": "活动市场改为本机直连 sail-api，不再经站点代拉",
+  "versionName": "1.0.33",
+  "build": "44",
+  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=44",
+  "notes": "求购取消对齐官方 HAR；Token验活直连探测；日志/互刷/底栏全部停止；精准射灰态提示",
   "force": true
 }

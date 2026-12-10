@@ -127,6 +127,14 @@ struct RunningJobsPage: View {
                     .foregroundStyle(Palette.liveAmber)
             }
             Spacer()
+            if !jobs.isEmpty {
+                Button("全部停止") {
+                    Haptics.warn()
+                    vm.stopAllTasks()
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Palette.danger)
+            }
             Button("复制") {
                 UIPasteboard.general.string = filtered.map(formatOpsLine).joined(separator: "\n")
             }
