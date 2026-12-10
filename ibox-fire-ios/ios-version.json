@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.30",
-  "build": "41",
-  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=41",
-  "notes": "爬仓对齐APK：默认大盘成交；活动市场JWT编码修复",
+  "versionName": "1.0.31",
+  "build": "42",
+  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=42",
+  "notes": "活动市场：Token 改 header 传递；线上假 b41 已替换",
   "force": true
 }

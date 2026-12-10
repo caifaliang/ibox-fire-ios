@@ -1226,8 +1226,17 @@ final class ApiRepository {
     // MARK: - 爬仓：活动市场（本机经站点代拉）+ 模拟仓
 
     func fetchIboxSegments(iboxToken: String, timeRange: Int = 0) async throws -> [IboxSegment] {
-        let url = URL(string: "\(base())/snipe/ibox-segments?token=\(qEnc(iboxToken))&timeRange=\(timeRange)")!
-        let (data, _) = try await siteSession(timeout: 25).data(from: url)
+        // Token 走 X-Ibox-Token，避免 JWT 进 query 被截断（旧包 urlQueryAllowed 会坏 +/=）
+        let tok = JwtUtil.normalize(iboxToken)
+        guard !tok.isEmpty else {
+            throw NSError(domain: "market", code: 1, userInfo: [NSLocalizedDescriptionKey: "请先登录 iBox"])
+        }
+        let url = URL(string: "\(base())/snipe/ibox-segments?timeRange=\(timeRange)")!
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue(tok, forHTTPHeaderField: "X-Ibox-Token")
+        req.setValue(JwtUtil.bearer(tok), forHTTPHeaderField: "Authorization")
+        let (data, _) = try await siteSession(timeout: 25).data(for: req)
         let o = jsonObject(data)
         guard o["status"] as? String == "ok" else {
             throw NSError(domain: "market", code: 1, userInfo: [NSLocalizedDescriptionKey: o["message"] as? String ?? "segments fail"])
@@ -1252,13 +1261,21 @@ final class ApiRepository {
         /// 0=不展开 1=全量 2=轻量(App)
         expandCollections: Int = 2
     ) async throws -> IboxMarketPage {
-        var qs = "token=\(qEnc(token))&timeRange=\(timeRange)&pageNo=\(pageNo)&pageSize=\(pageSize)"
+        let tok = JwtUtil.normalize(token)
+        guard !tok.isEmpty else {
+            throw NSError(domain: "market", code: 1, userInfo: [NSLocalizedDescriptionKey: "请先登录 iBox"])
+        }
+        var qs = "timeRange=\(timeRange)&pageNo=\(pageNo)&pageSize=\(pageSize)"
             + "&segmentId=\(segmentId)&sortField=\(sortField)&sortType=\(sortType)"
             + "&expandCollections=\(expandCollections)"
         let kw = name.trimmingCharacters(in: .whitespaces)
         if !kw.isEmpty { qs += "&name=\(qEnc(kw))" }
         let url = URL(string: "\(base())/snipe/ibox-market?\(qs)")!
-        let (data, _) = try await siteSession(timeout: 45).data(from: url)
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue(tok, forHTTPHeaderField: "X-Ibox-Token")
+        req.setValue(JwtUtil.bearer(tok), forHTTPHeaderField: "Authorization")
+        let (data, _) = try await siteSession(timeout: 45).data(for: req)
         let o = jsonObject(data)
         guard o["status"] as? String == "ok" else {
             throw NSError(domain: "market", code: 1, userInfo: [NSLocalizedDescriptionKey: o["message"] as? String ?? "market fail"])
