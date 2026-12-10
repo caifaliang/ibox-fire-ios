@@ -1,0 +1,7 @@
+{
+  "versionName": "1.0.29",
+  "build": "40",
+  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=40",
+  "notes": "修活动市场：JWT query 编码对齐 APK，板块失败不挡列表",
+  "force": true
+}
