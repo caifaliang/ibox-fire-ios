@@ -298,7 +298,8 @@ final class OfficialH5Session: NSObject, ObservableObject {
     }
 
     private func pollNet(_ wv: WKWebView, verify: String, attempt: Int) {
-        if attempt > 50 { return }
+        // 持续刷新状态条：点「藏品」后 __iboxLastApi 会带上真实接口路径/状态码
+        if attempt > 80 { return }
         wv.evaluateJavaScript("window.__iboxNet||'pending'") { [weak self] result, _ in
             Task { @MainActor in
                 guard let self else { return }
@@ -309,6 +310,11 @@ final class OfficialH5Session: NSObject, ObservableObject {
                     }
                 } else {
                     self.status = "校验 \(verify) · \(net)"
+                    if attempt < 80 {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                            self.pollNet(wv, verify: verify, attempt: attempt + 1)
+                        }
+                    }
                 }
             }
         }
@@ -377,23 +383,32 @@ final class OfficialH5Session: NSObject, ObservableObject {
     })()
     """
 
+    /// 不再探测已下线的 /public-service/v1/app-version（恒 404，易误判）。
+    /// 展示 h5/bridge 状态，并轮询 __iboxLastApi（点「藏品」后会更新为真实接口）。
     private static let netProbeJS = """
     (function(){
       window.__iboxNet='pending';
+      function paint(h5){
+        var br = window.IboxFireNet ? 'bridge=ok' : 'bridge=miss';
+        var last = window.__iboxLastApi ? (' · '+window.__iboxLastApi) : '';
+        window.__iboxNetBase = 'net:h5='+h5+','+br;
+        window.__iboxNet = window.__iboxNetBase + last;
+      }
       try{
-        var api='https://sail-api.ibox.art/public-service/v1/app-version';
         fetch('https://h5.ibox.art/version.json',{method:'GET',credentials:'omit',cache:'no-store'})
           .then(function(r){
-            return fetch(api,{
-              method:'GET', credentials:'omit', cache:'no-store', mode:'cors',
-              headers:{'Accept':'application/json'}
-            }).then(function(r2){
-              window.__iboxNet='net:h5='+r.status+',api='+r2.status+(window.IboxFireNet?'+bridge':'');
-            }).catch(function(e2){
-              window.__iboxNet='net:h5='+r.status+',api-fail:'+((e2&&e2.message)||e2);
-            });
+            paint(r.status);
+            if (!window.__iboxLastPoll) {
+              window.__iboxLastPoll = setInterval(function(){
+                try{
+                  var base = window.__iboxNetBase || '';
+                  var last = window.__iboxLastApi ? (' · '+window.__iboxLastApi) : '';
+                  window.__iboxNet = base + last;
+                }catch(e){}
+              }, 1200);
+            }
           }).catch(function(e){
-            window.__iboxNet='net:h5-fail:'+((e&&e.message)||e);
+            paint('fail:'+((e&&e.message)||e));
           });
       }catch(e){
         window.__iboxNet='net:err:'+((e&&e.message)||e);

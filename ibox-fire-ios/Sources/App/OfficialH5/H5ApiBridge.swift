@@ -66,35 +66,13 @@ final class H5ApiBridge: NSObject, WKScriptMessageHandler {
                 if let s = v as? String, !s.isEmpty { req.setValue(s, forHTTPHeaderField: k) }
             }
         }
+        // 对齐 Android H5ApiBridge：只补 Origin/Referer，勿擅自加 Authorization / app-version
+        // （旧版曾注入 3.0.2，藏品页会卡在加载中）
         if req.value(forHTTPHeaderField: "Origin") == nil {
             req.setValue(SharedPrefsPack.h5Origin, forHTTPHeaderField: "Origin")
         }
         if req.value(forHTTPHeaderField: "Referer") == nil {
             req.setValue(SharedPrefsPack.h5Boot, forHTTPHeaderField: "Referer")
-        }
-        // 补官方 H5 常用头（Flutter 偶发未带齐时骨架永不结束）
-        let tok = JwtUtil.normalize(accessToken)
-        if !tok.isEmpty, req.value(forHTTPHeaderField: "Authorization") == nil {
-            req.setValue(JwtUtil.bearer(tok), forHTTPHeaderField: "Authorization")
-        }
-        if req.value(forHTTPHeaderField: "platform-type") == nil {
-            req.setValue("1", forHTTPHeaderField: "platform-type")
-        }
-        if req.value(forHTTPHeaderField: "channel") == nil {
-            req.setValue("website", forHTTPHeaderField: "channel")
-        }
-        if req.value(forHTTPHeaderField: "device-id") == nil {
-            let did = deviceId.isEmpty ? IboxClient.makeDeviceId(tok) : deviceId
-            if !did.isEmpty { req.setValue(did, forHTTPHeaderField: "device-id") }
-        }
-        if req.value(forHTTPHeaderField: "app-version") == nil {
-            req.setValue("3.0.2", forHTTPHeaderField: "app-version")
-        }
-        if req.value(forHTTPHeaderField: "app-version-number") == nil {
-            req.setValue("30002", forHTTPHeaderField: "app-version-number")
-        }
-        if req.value(forHTTPHeaderField: "Accept") == nil {
-            req.setValue("application/json", forHTTPHeaderField: "Accept")
         }
         let hasBody = method != "GET" && method != "HEAD"
         if hasBody {
@@ -171,6 +149,13 @@ final class H5ApiBridge: NSObject, WKScriptMessageHandler {
               p.resolve({ status: o.status|0, body: bin, headers: o.headers || {} });
             }catch(e){}
           };
+          function noteLast(method, url, status, err){
+            try{
+              var short = String(url||'').replace(/^https:\\/\\/sail-api\\.ibox\\.art/i,'');
+              if (short.length > 96) short = short.slice(0, 96) + '…';
+              window.__iboxLastApi = (method||'GET') + ' ' + short + ' -> ' + (status|0) + (err ? (' '+err) : '');
+            }catch(e){}
+          }
           function bridge(method, url, headers, body){
             return new Promise(function(resolve, reject){
               if (!window.IboxFireNet || !window.IboxFireNet.request) {
@@ -178,7 +163,10 @@ final class H5ApiBridge: NSObject, WKScriptMessageHandler {
                 return;
               }
               var id = 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-              pending[id] = { resolve: resolve, reject: reject };
+              pending[id] = {
+                resolve: function(r){ noteLast(method, url, r && r.status, ''); resolve(r); },
+                reject: function(e){ noteLast(method, url, 0, String(e||'')); reject(e); }
+              };
               var bodyStr = '';
               if (body != null && body !== undefined) {
                 if (typeof body === 'string') bodyStr = body;

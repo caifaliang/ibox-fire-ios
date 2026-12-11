@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.34",
-  "build": "45",
-  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=45",
-  "notes": "大盘成交时段榜 Top30（小时/日/周；展开滚到当前小时；点行看历史）",
+  "versionName": "1.0.35",
+  "build": "46",
+  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=46",
+  "notes": "官方H5藏品：bridge对齐APK（不再注入旧版头）；诊断条显示真实接口最后一跳",
   "force": false
 }
