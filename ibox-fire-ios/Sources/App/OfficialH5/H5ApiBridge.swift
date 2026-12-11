@@ -43,7 +43,20 @@ final class H5ApiBridge: NSObject, WKScriptMessageHandler {
         defer {
             if let data = try? JSONSerialization.data(withJSONObject: done),
                let lit = String(data: data, encoding: .utf8) {
-                let js = "window.__iboxFireNetDone&&window.__iboxFireNetDone(\(Self.jsQuote(lit)))"
+                // 主框 evaluate 到不了跨域 iframe；广播 postMessage，藏品页（personal-center）才能收完。
+                let js = """
+                (function(payload){
+                  function deliver(w){
+                    try{ if(w.__iboxFireNetDone) w.__iboxFireNetDone(payload); }catch(e){}
+                    var fs; try{ fs=w.frames; }catch(e1){ return; }
+                    for(var i=0;i<fs.length;i++){
+                      try{ fs[i].postMessage({__iboxFireNetRes:1,payload:payload},'*'); }catch(e2){}
+                      try{ deliver(fs[i]); }catch(e3){}
+                    }
+                  }
+                  deliver(window);
+                })(\(Self.jsQuote(lit)))
+                """
                 DispatchQueue.main.async { [weak self] in
                     self?.webView?.evaluateJavaScript(js, completionHandler: nil)
                 }
@@ -149,6 +162,27 @@ final class H5ApiBridge: NSObject, WKScriptMessageHandler {
               p.resolve({ status: o.status|0, body: bin, headers: o.headers || {} });
             }catch(e){}
           };
+          // 跨域 iframe：原生只能 evaluate 主框，靠 postMessage 回灌本框 pending
+          if (!window.__iboxFireNetResHooked) {
+            window.__iboxFireNetResHooked = true;
+            window.addEventListener('message', function(ev){
+              try{
+                var d = ev && ev.data;
+                if (!d || d.__iboxFireNetRes !== 1) return;
+                if (typeof window.__iboxFireNetDone === 'function') window.__iboxFireNetDone(d.payload);
+              }catch(e){}
+            });
+            window.addEventListener('message', function(ev){
+              try{
+                var d = ev && ev.data;
+                if (!d || d.__iboxDiagPing !== 1) return;
+                var text = (typeof window.__iboxDiagText === 'function') ? window.__iboxDiagText() : '';
+                if (window.parent && window.parent !== window) {
+                  window.parent.postMessage({__iboxDiagReport:1, text: text, href: String(location.href||'')}, '*');
+                }
+              }catch(e){}
+            });
+          }
           window.__iboxApiLog = window.__iboxApiLog || [];
           window.__iboxPendMap = window.__iboxPendMap || {};
           function shortUrl(url){

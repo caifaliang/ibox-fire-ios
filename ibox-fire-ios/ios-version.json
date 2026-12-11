@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.36",
-  "build": "47",
-  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=47",
-  "notes": "官方H5增强诊断：多行API日志/挂起请求/复制诊断按钮",
+  "versionName": "1.0.37",
+  "build": "48",
+  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=48",
+  "notes": "官方H5：跨域iframe桥接回灌（藏品订单列表）",
   "force": false
 }
