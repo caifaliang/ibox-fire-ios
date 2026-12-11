@@ -135,6 +135,9 @@ final class H5ApiBridge: NSObject, WKScriptMessageHandler {
         (function(){
           if (window.__iboxFireNetPatched) return;
           window.__iboxFireNetPatched = true;
+          // 对齐 APK：仅主框走原生桥；#/webview 内跨域 iframe（藏品）直连 CORS，避免回灌丢包卡死
+          var inChildFrame = false;
+          try { inChildFrame = window.self !== window.top; } catch (e0) { inChildFrame = true; }
           window.IboxFireNet = {
             request: function(id, method, url, headersJson, body){
               try {
@@ -162,7 +165,7 @@ final class H5ApiBridge: NSObject, WKScriptMessageHandler {
               p.resolve({ status: o.status|0, body: bin, headers: o.headers || {} });
             }catch(e){}
           };
-          // 跨域 iframe：原生只能 evaluate 主框，靠 postMessage 回灌本框 pending
+          // 跨域 iframe：原生只能 evaluate 主框，靠 postMessage 回灌本框 pending（主框请求兜底）
           if (!window.__iboxFireNetResHooked) {
             window.__iboxFireNetResHooked = true;
             window.addEventListener('message', function(ev){
@@ -234,9 +237,11 @@ final class H5ApiBridge: NSObject, WKScriptMessageHandler {
           window.__iboxDiagText = function(){
             try{
               var logs = (window.__iboxApiLog||[]).slice(-6).join('\\n');
-              return 'hash='+(location.hash||'') +
+              return 'frame='+(inChildFrame?'child':'main') +
+                '\\nhash='+(location.hash||'') +
                 '\\n' + pendSummary() +
                 '\\nbridge='+(window.IboxFireNet?'ok':'miss') +
+                '\\nproxy='+(inChildFrame?'off':'on') +
                 '\\n---\\n' + logs;
             }catch(e){ return 'diag-err'; }
           };
@@ -323,7 +328,7 @@ final class H5ApiBridge: NSObject, WKScriptMessageHandler {
             this.__iboxUrl = String(url || '');
             this.__iboxMethod = String(method || 'GET');
             this.__iboxHeaders = {};
-            this.__iboxProxy = RE.test(this.__iboxUrl);
+            this.__iboxProxy = !inChildFrame && RE.test(this.__iboxUrl);
             if (this.__iboxProxy) {
               return xo.call(this, method, 'https://h5.ibox.art/__ibox_net_stub__', arguments[2] !== false);
             }
@@ -367,7 +372,8 @@ final class H5ApiBridge: NSObject, WKScriptMessageHandler {
             window.fetch = function(input, init){
               init = init || {};
               var url = typeof input === 'string' ? input : (input && input.url) || '';
-              if (!RE.test(url)) {
+              var useProxy = !inChildFrame && RE.test(url);
+              if (!useProxy) {
                 if (interesting(url)) {
                   var did2 = 'f'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
                   var method0 = ((init.method)||'GET').toUpperCase();
