@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.33",
-  "build": "44",
-  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=44",
-  "notes": "求购取消对齐官方 HAR；Token验活直连探测；日志/互刷/底栏全部停止；精准射灰态提示",
-  "force": true
+  "versionName": "1.0.34",
+  "build": "45",
+  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=45",
+  "notes": "大盘成交时段榜 Top30（小时/日/周；展开滚到当前小时；点行看历史）",
+  "force": false
 }

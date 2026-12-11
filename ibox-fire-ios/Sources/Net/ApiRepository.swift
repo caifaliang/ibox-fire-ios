@@ -78,6 +78,29 @@ struct AlbumTradesPage: Equatable {
     var message: String = ""
 }
 
+/// 时段榜 Top30（经站点 /snipe/trade-rank）
+struct TradeRankRow: Identifiable, Equatable {
+    var id: String { albumId.isEmpty ? "\(rank)-\(albumName)" : albumId }
+    var rank: Int = 0
+    var albumId: String = ""
+    var albumName: String = ""
+    var imageUrl: String = ""
+    var amount: Double = 0
+    var count: Int = 0
+}
+
+struct TradeRankPage: Equatable {
+    var grain: String = ""
+    var key: String = ""
+    var label: String = ""
+    var inProgress: Bool = false
+    var totalTrades: Int = 0
+    var hoursMissing: [String] = []
+    var topAmount: [TradeRankRow] = []
+    var topCount: [TradeRankRow] = []
+    var message: String = ""
+}
+
 struct SynthActivity: Identifiable {
     var id: Int64
     var name: String
@@ -598,6 +621,69 @@ final class ApiRepository {
             items: rows,
             page: (o["page"] as? Int) ?? (o["page"] as? NSNumber)?.intValue ?? p,
             hasMore: o["has_more"] as? Bool ?? (o["has_more"] as? NSNumber)?.boolValue ?? false
+        )
+    }
+
+    /// 时段榜 Top30（只读落盘 / 当前小时活桶，无需 iBox Token）
+    func fetchTradeRank(grain: String, key: String) async throws -> TradeRankPage {
+        let g = grain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard ["hour", "day", "week"].contains(g), !k.isEmpty else {
+            throw NSError(domain: "rank", code: 1, userInfo: [NSLocalizedDescriptionKey: "grain/key required"])
+        }
+        let qs = "grain=\(g.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? g)&key=\(k.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? k)"
+        let url = URL(string: "\(base())/snipe/trade-rank?\(qs)")!
+        let (data, resp) = try await siteSession(timeout: 20).data(from: url)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        let o = jsonObject(data)
+        if code >= 400 {
+            throw NSError(domain: "rank", code: code, userInfo: [NSLocalizedDescriptionKey: o["message"] as? String ?? "HTTP \(code)"])
+        }
+        if (o["status"] as? String) != "ok" {
+            return TradeRankPage(message: o["message"] as? String ?? "加载失败")
+        }
+        func parseRows(_ arr: Any?) -> [TradeRankRow] {
+            guard let list = arr as? [[String: Any]] else { return [] }
+            return list.enumerated().map { i, a in
+                let amount: Double = {
+                    if let n = a["amount"] as? Double { return n }
+                    if let n = a["amount"] as? NSNumber { return n.doubleValue }
+                    if let s = a["amount"] as? String { return Double(s) ?? 0 }
+                    return 0
+                }()
+                let count: Int = {
+                    if let n = a["count"] as? Int { return n }
+                    if let n = a["count"] as? NSNumber { return n.intValue }
+                    return 0
+                }()
+                let rank: Int = {
+                    if let n = a["rank"] as? Int { return n }
+                    if let n = a["rank"] as? NSNumber { return n.intValue }
+                    return i + 1
+                }()
+                return TradeRankRow(
+                    rank: rank,
+                    albumId: a["album_id"] as? String ?? "",
+                    albumName: a["album_name"] as? String ?? "",
+                    imageUrl: a["image_url"] as? String ?? "",
+                    amount: amount,
+                    count: count
+                )
+            }
+        }
+        let missing: [String] = {
+            guard let arr = o["hours_missing"] as? [Any] else { return [] }
+            return arr.compactMap { $0 as? String }.filter { !$0.isEmpty }
+        }()
+        return TradeRankPage(
+            grain: o["grain"] as? String ?? g,
+            key: o["key"] as? String ?? k,
+            label: o["label"] as? String ?? "",
+            inProgress: o["in_progress"] as? Bool ?? (o["in_progress"] as? NSNumber)?.boolValue ?? false,
+            totalTrades: (o["total_trades"] as? Int) ?? (o["total_trades"] as? NSNumber)?.intValue ?? 0,
+            hoursMissing: missing,
+            topAmount: parseRows(o["top_amount"]),
+            topCount: parseRows(o["top_count"])
         )
     }
 
