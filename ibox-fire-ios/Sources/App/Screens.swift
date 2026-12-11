@@ -591,7 +591,7 @@ struct AccountsScreen: View {
                             onClearIssue: { vm.clearIboxAccountIssue(a.id) },
                             onExit: { vm.deleteIboxAccount(a.id) }
                         )
-                        .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                        .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
                     }
@@ -622,7 +622,7 @@ struct AccountsScreen: View {
                         SecureField("支付密码（捡漏等）", text: $editPay)
                         SecureField("寄售密码", text: $editConsign)
                     }
-                    .navigationTitle("账号设置")
+                    .navigationTitle("设置寄售支付密码")
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("取消") { settingsAcc = nil }
@@ -820,71 +820,78 @@ private struct IboxAccountTileView: View {
         HStack(spacing: 0) {
             Rectangle()
                 .fill(hasIssue ? Palette.danger : (account.active ? Palette.brand : Palette.hairline))
-                .frame(width: 4)
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Circle().fill(aliveColor).frame(width: 8, height: 8)
-                    Text(title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Palette.textPrimary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    chip(aliveLabel, fg: aliveColor, bg: aliveColor.opacity(0.12))
-                }
-                HStack(spacing: 6) {
-                    if account.active {
-                        chip("当前", fg: Palette.onBrand, bg: Palette.brand)
+                .frame(width: 3)
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    if !account.active && !busy { onSetCurrent() }
+                } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Circle().fill(aliveColor).frame(width: 7, height: 7)
+                            Text(title)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Palette.textPrimary)
+                                .lineLimit(1)
+                            if account.active {
+                                chip("当前", fg: Palette.onBrand, bg: Palette.brand)
+                            }
+                            if account.isTokenLogin() {
+                                chip("Token", fg: Palette.warning, bg: Palette.warningSoft)
+                            }
+                            Spacer(minLength: 4)
+                            chip(aliveLabel, fg: aliveColor, bg: aliveColor.opacity(0.12))
+                        }
+                        HStack(spacing: 6) {
+                            Text(subline)
+                                .font(.caption2)
+                                .foregroundStyle(Palette.textSecondary)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            metaChip(account.payPassword.isEmpty ? "支付✗" : "支付✓", ok: !account.payPassword.isEmpty)
+                            metaChip(account.consignPassword.isEmpty ? "寄售✗" : "寄售✓", ok: !account.consignPassword.isEmpty)
+                        }
+                        if hasIssue {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(account.issueHint)
+                                    .font(.caption2)
+                                    .foregroundStyle(Palette.danger)
+                                    .fontWeight(.medium)
+                                Text("到「设置寄售支付密码」改密后点「已修复」")
+                                    .font(.caption2)
+                                    .foregroundStyle(Palette.danger)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.white.opacity(0.55))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(Palette.danger.opacity(0.35), lineWidth: 1)
+                            )
+                        }
                     }
-                    if account.isTokenLogin() {
-                        chip("Token登录", fg: Palette.warning, bg: Palette.warningSoft)
-                    }
-                    Text(subline)
-                        .font(.caption2)
-                        .foregroundStyle(Palette.textSecondary)
-                        .lineLimit(1)
-                }
-                HStack(spacing: 6) {
-                    metaChip(account.payPassword.isEmpty ? "支付密码✗" : "支付密码✓", ok: !account.payPassword.isEmpty)
-                    metaChip(account.consignPassword.isEmpty ? "寄售密码✗" : "寄售密码✓", ok: !account.consignPassword.isEmpty)
-                }
-                if hasIssue {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(account.issueHint)
-                            .font(.caption)
-                            .foregroundStyle(Palette.danger)
-                            .fontWeight(.medium)
-                        Text("到「设置」改支付/寄售密码后点「已修复」")
-                            .font(.caption2)
-                            .foregroundStyle(Palette.danger)
-                    }
-                    .padding(8)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.white.opacity(0.55))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(Palette.danger.opacity(0.35), lineWidth: 1)
-                    )
+                    .contentShape(Rectangle())
                 }
-                Divider().overlay(Palette.hairline)
+                .buttonStyle(.plain)
+
                 HStack(spacing: 6) {
-                    action("设为当前", enabled: !account.active && !busy, onSetCurrent)
                     action("进 H5", enabled: true, onOpenH5)
-                    action("设置", enabled: true, onSettings)
-                }
-                HStack(spacing: 6) {
+                    action("设置寄售支付密码", enabled: true, onSettings)
                     action("验活", enabled: !busy, onVerify)
                     if hasIssue {
                         action("已修复", enabled: true, onClearIssue)
                     }
-                    action("退出该账号", enabled: !busy, onExit, danger: true)
+                    action("退出", enabled: !busy, onExit, danger: true)
                 }
             }
-            .padding(12)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
         }
         .background(bg)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(
-            RoundedRectangle(cornerRadius: 12)
+            RoundedRectangle(cornerRadius: 10)
                 .stroke(borderColor, lineWidth: (account.active || hasIssue) ? 1.5 : 1)
         )
     }

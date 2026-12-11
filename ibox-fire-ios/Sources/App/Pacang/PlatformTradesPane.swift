@@ -130,7 +130,7 @@ struct PlatformTradesPane: View {
                     }
                 }
             } label: {
-                HStack {
+                HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("时段榜 Top30")
                             .font(.system(size: 13, weight: .semibold))
@@ -139,11 +139,14 @@ struct PlatformTradesPane: View {
                             .font(.system(size: 11))
                             .foregroundStyle(Palette.textMuted)
                     }
-                    Spacer()
+                    Spacer(minLength: 8)
                     Text(rankOpen ? "▴" : "▾")
                         .font(.system(size: 14))
                         .foregroundStyle(Palette.textMuted)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 

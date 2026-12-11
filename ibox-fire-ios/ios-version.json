@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.39",
-  "build": "50",
-  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=50",
-  "notes": "官方H5：注入 personal-center userInfo，修复寄售误提示设密码",
+  "versionName": "1.0.40",
+  "build": "51",
+  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=51",
+  "notes": "上号卡片点选切换/设寄售支付密码/紧凑布局；爬仓时段榜整行可点",
   "force": false
 }
