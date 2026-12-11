@@ -9,6 +9,8 @@ final class OfficialH5Session: NSObject, ObservableObject {
     static let shared = OfficialH5Session()
 
     @Published var status = "未启动"
+    /// 完整诊断（可复制）：hash / pend / 最近 API 多行
+    @Published var diagFullText = ""
     @Published var progress: Double = 0
     @Published var pageTitle = ""
     @Published var pageURL = ""
@@ -156,6 +158,7 @@ final class OfficialH5Session: NSObject, ObservableObject {
         isReady = false
         verifyStarted = false
         status = "未启动"
+        diagFullText = ""
         progress = 0
         // 换号时清 Cookie / 本地存储，避免进到上一号缓存页
         let types = WKWebsiteDataStore.allWebsiteDataTypes()
@@ -298,20 +301,32 @@ final class OfficialH5Session: NSObject, ObservableObject {
     }
 
     private func pollNet(_ wv: WKWebView, verify: String, attempt: Int) {
-        // 持续刷新状态条：点「藏品」后 __iboxLastApi 会带上真实接口路径/状态码
-        if attempt > 80 { return }
-        wv.evaluateJavaScript("window.__iboxNet||'pending'") { [weak self] result, _ in
+        // 持续刷新：多行 API 日志 + 挂起请求，便于「藏品」卡住时截图
+        if attempt > 180 { return }
+        wv.evaluateJavaScript(
+            "(function(){ return { net: window.__iboxNet||'pending', full: window.__iboxDiagFull||window.__iboxNet||'' }; })()"
+        ) { [weak self] result, _ in
             Task { @MainActor in
                 guard let self else { return }
-                let net = Self.normalizeJs(result)
+                var net = "pending"
+                var full = ""
+                if let dict = result as? [String: Any] {
+                    net = Self.normalizeJs(dict["net"])
+                    full = Self.normalizeJs(dict["full"])
+                } else {
+                    net = Self.normalizeJs(result)
+                }
                 if net == "pending" || net.isEmpty {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
                         self.pollNet(wv, verify: verify, attempt: attempt + 1)
                     }
                 } else {
-                    self.status = "校验 \(verify) · \(net)"
-                    if attempt < 80 {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                    // 首行保留校验摘要，后面跟多行 net/API
+                    let head = verify.count > 36 ? String(verify.prefix(36)) + "…" : verify
+                    self.status = "校验 \(head)\n\(net)"
+                    self.diagFullText = full.isEmpty ? ("校验 \(verify)\n\(net)") : ("校验 \(verify)\n\(full)")
+                    if attempt < 180 {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                             self.pollNet(wv, verify: verify, attempt: attempt + 1)
                         }
                     }
@@ -383,29 +398,41 @@ final class OfficialH5Session: NSObject, ObservableObject {
     })()
     """
 
-    /// 不再探测已下线的 /public-service/v1/app-version（恒 404，易误判）。
-    /// 展示 h5/bridge 状态，并轮询 __iboxLastApi（点「藏品」后会更新为真实接口）。
+    /// 诊断条：hash + pend/hung + 最近 API（点「藏品」后看 digital-collection/orders）。
     private static let netProbeJS = """
     (function(){
       window.__iboxNet='pending';
       function paint(h5){
         var br = window.IboxFireNet ? 'bridge=ok' : 'bridge=miss';
-        var last = window.__iboxLastApi ? (' · '+window.__iboxLastApi) : '';
         window.__iboxNetBase = 'net:h5='+h5+','+br;
-        window.__iboxNet = window.__iboxNetBase + last;
+        refresh();
+      }
+      function refresh(){
+        try{
+          var base = window.__iboxNetBase || '';
+          var hash = location.hash || '';
+          var pend = (typeof window.__iboxDiagText === 'function')
+            ? (function(){
+                var t = window.__iboxDiagText();
+                var m = /pend=\\d+[^\\n]*/.exec(t||'');
+                return m ? m[0] : 'pend=?';
+              })()
+            : 'pend=?';
+          var logs = (window.__iboxApiLog||[]).slice(-4);
+          window.__iboxNet = base + ' · ' + hash + ' · ' + pend + (logs.length ? ('\\n'+logs.join('\\n')) : '');
+          window.__iboxDiagFull = (typeof window.__iboxDiagText === 'function')
+            ? window.__iboxDiagText()
+            : window.__iboxNet;
+        }catch(e){
+          window.__iboxNet = (window.__iboxNetBase||'') + ' · diag-fail';
+        }
       }
       try{
         fetch('https://h5.ibox.art/version.json',{method:'GET',credentials:'omit',cache:'no-store'})
           .then(function(r){
             paint(r.status);
             if (!window.__iboxLastPoll) {
-              window.__iboxLastPoll = setInterval(function(){
-                try{
-                  var base = window.__iboxNetBase || '';
-                  var last = window.__iboxLastApi ? (' · '+window.__iboxLastApi) : '';
-                  window.__iboxNet = base + last;
-                }catch(e){}
-              }, 1200);
+              window.__iboxLastPoll = setInterval(refresh, 1000);
             }
           }).catch(function(e){
             paint('fail:'+((e&&e.message)||e));
