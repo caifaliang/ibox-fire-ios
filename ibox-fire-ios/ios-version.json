@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.35",
-  "build": "46",
-  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=46",
-  "notes": "官方H5藏品：bridge对齐APK（不再注入旧版头）；诊断条显示真实接口最后一跳",
+  "versionName": "1.0.36",
+  "build": "47",
+  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=47",
+  "notes": "官方H5增强诊断：多行API日志/挂起请求/复制诊断按钮",
   "force": false
 }

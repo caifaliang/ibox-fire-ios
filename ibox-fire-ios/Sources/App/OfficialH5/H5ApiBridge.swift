@@ -149,13 +149,63 @@ final class H5ApiBridge: NSObject, WKScriptMessageHandler {
               p.resolve({ status: o.status|0, body: bin, headers: o.headers || {} });
             }catch(e){}
           };
-          function noteLast(method, url, status, err){
+          window.__iboxApiLog = window.__iboxApiLog || [];
+          window.__iboxPendMap = window.__iboxPendMap || {};
+          function shortUrl(url){
+            var s = String(url||'')
+              .replace(/^https:\\/\\/sail-api\\.ibox\\.art/i,'')
+              .replace(/^https:\\/\\/personal-center\\.ibox\\.art/i,'[pc]')
+              .replace(/^https:\\/\\/[^/]+/i, function(m){ return '['+m.replace(/^https:\\/\\//i,'')+']'; });
+            if (s.length > 90) s = s.slice(0, 90) + '…';
+            return s;
+          }
+          function interesting(url){
+            return /digital-collection|orders|order|subscription|personal-center|refresh-token|logout|auth/i.test(String(url||''));
+          }
+          function pushLog(line){
             try{
-              var short = String(url||'').replace(/^https:\\/\\/sail-api\\.ibox\\.art/i,'');
-              if (short.length > 96) short = short.slice(0, 96) + '…';
-              window.__iboxLastApi = (method||'GET') + ' ' + short + ' -> ' + (status|0) + (err ? (' '+err) : '');
+              window.__iboxApiLog.push(line);
+              if (window.__iboxApiLog.length > 10) window.__iboxApiLog.shift();
+              window.__iboxLastApi = line;
             }catch(e){}
           }
+          function noteStart(kind, method, url, id){
+            try{
+              var line = kind + '›' + (method||'GET') + ' ' + shortUrl(url);
+              window.__iboxPendMap[id||line] = { t: Date.now(), line: line };
+              if (interesting(url)) pushLog(line + ' …');
+            }catch(e){}
+          }
+          function noteEnd(kind, method, url, status, err, id){
+            try{
+              if (id && window.__iboxPendMap[id]) delete window.__iboxPendMap[id];
+              var line = kind + ' ' + (method||'GET') + ' ' + shortUrl(url) + ' -> ' + (status|0) + (err ? (' '+String(err).slice(0,40)) : '');
+              pushLog(line);
+            }catch(e){}
+          }
+          function pendSummary(){
+            try{
+              var keys = Object.keys(window.__iboxPendMap||{});
+              if (!keys.length) return 'pend=0';
+              var now = Date.now(), hung = [];
+              for (var i=0;i<keys.length;i++){
+                var it = window.__iboxPendMap[keys[i]];
+                if (!it) continue;
+                var age = Math.round((now - it.t)/1000);
+                if (age >= 2) hung.push((it.line||keys[i]) + '@'+age+'s');
+              }
+              return 'pend='+keys.length + (hung.length ? (' hung:'+hung.slice(-2).join(';')) : '');
+            }catch(e){ return 'pend=?'; }
+          }
+          window.__iboxDiagText = function(){
+            try{
+              var logs = (window.__iboxApiLog||[]).slice(-6).join('\\n');
+              return 'hash='+(location.hash||'') +
+                '\\n' + pendSummary() +
+                '\\nbridge='+(window.IboxFireNet?'ok':'miss') +
+                '\\n---\\n' + logs;
+            }catch(e){ return 'diag-err'; }
+          };
           function bridge(method, url, headers, body){
             return new Promise(function(resolve, reject){
               if (!window.IboxFireNet || !window.IboxFireNet.request) {
@@ -163,9 +213,10 @@ final class H5ApiBridge: NSObject, WKScriptMessageHandler {
                 return;
               }
               var id = 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+              noteStart('B', method, url, id);
               pending[id] = {
-                resolve: function(r){ noteLast(method, url, r && r.status, ''); resolve(r); },
-                reject: function(e){ noteLast(method, url, 0, String(e||'')); reject(e); }
+                resolve: function(r){ noteEnd('B', method, url, r && r.status, '', id); resolve(r); },
+                reject: function(e){ noteEnd('B', method, url, 0, String(e||''), id); reject(e); }
               };
               var bodyStr = '';
               if (body != null && body !== undefined) {
@@ -184,6 +235,7 @@ final class H5ApiBridge: NSObject, WKScriptMessageHandler {
                 window.IboxFireNet.request(id, method || 'GET', url, JSON.stringify(headers || {}), bodyStr);
               } catch (e3) {
                 delete pending[id];
+                if (window.__iboxPendMap[id]) delete window.__iboxPendMap[id];
                 reject(String(e3 && e3.message ? e3.message : e3));
               }
             });
@@ -249,15 +301,31 @@ final class H5ApiBridge: NSObject, WKScriptMessageHandler {
           };
           XMLHttpRequest.prototype.send = function(body){
             var self = this;
-            if (!this.__iboxProxy) return xs.apply(this, arguments);
+            if (!this.__iboxProxy) {
+              // 直连请求也记日志（藏品若走非 sail-api 主机可看见）
+              if (interesting(this.__iboxUrl)) {
+                var did = 'd'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+                noteStart('D', this.__iboxMethod, this.__iboxUrl, did);
+                var _on = this.onreadystatechange;
+                this.onreadystatechange = function(){
+                  try{
+                    if (self.readyState === 4) noteEnd('D', self.__iboxMethod, self.__iboxUrl, self.status, '', did);
+                  }catch(e){}
+                  if (typeof _on === 'function') try{ _on.apply(this, arguments); }catch(e2){}
+                };
+              }
+              return xs.apply(this, arguments);
+            }
             bridge(this.__iboxMethod, this.__iboxUrl, this.__iboxHeaders, body).then(function(r){
               applyXhrResult(self, r);
-            }).catch(function(){
+            }).catch(function(err){
               try {
                 Object.defineProperty(self, 'readyState', { configurable: true, get: function(){ return 4; } });
                 Object.defineProperty(self, 'status', { configurable: true, get: function(){ return 0; } });
               } catch (e) {}
               try { if (typeof self.onerror === 'function') self.onerror(); } catch (e1) {}
+              try { if (typeof self.onreadystatechange === 'function') self.onreadystatechange(); } catch (e2) {}
+              try { self.dispatchEvent && self.dispatchEvent(new Event('error')); } catch (e3) {}
             });
           };
           if (window.fetch) {
@@ -265,7 +333,21 @@ final class H5ApiBridge: NSObject, WKScriptMessageHandler {
             window.fetch = function(input, init){
               init = init || {};
               var url = typeof input === 'string' ? input : (input && input.url) || '';
-              if (!RE.test(url)) return ofetch(input, init);
+              if (!RE.test(url)) {
+                if (interesting(url)) {
+                  var did2 = 'f'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+                  var method0 = ((init.method)||'GET').toUpperCase();
+                  noteStart('D', method0, url, did2);
+                  return ofetch(input, init).then(function(resp){
+                    noteEnd('D', method0, url, resp && resp.status, '', did2);
+                    return resp;
+                  }).catch(function(e){
+                    noteEnd('D', method0, url, 0, String(e&&e.message||e), did2);
+                    throw e;
+                  });
+                }
+                return ofetch(input, init);
+              }
               var method = (init.method || 'GET').toUpperCase();
               var headers = {};
               try {

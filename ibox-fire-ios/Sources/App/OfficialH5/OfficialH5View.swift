@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 官方 H5 全屏壳：保活 WebView +「科技」回主壳（不销毁缓存）
 struct OfficialH5View: View {
@@ -83,12 +84,24 @@ struct OfficialH5View: View {
             }
             .background(Palette.bg)
 
-            Text(session.status)
-                .font(Typo.caption2)
-                .foregroundStyle(Palette.textMuted)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 12)
-                .padding(.bottom, 4)
+            HStack(alignment: .top, spacing: 8) {
+                Text(session.status)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(Palette.textMuted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .lineLimit(8)
+                    .textSelection(.enabled)
+                Button("复制诊断") {
+                    let t = session.diagFullText.isEmpty ? session.status : session.diagFullText
+                    UIPasteboard.general.string = t
+                    Haptics.tap()
+                }
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Palette.brand)
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 4)
 
             if session.progress > 0, session.progress < 0.99 {
                 ProgressView(value: session.progress)
