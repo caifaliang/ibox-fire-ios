@@ -163,8 +163,12 @@ final class SegmentSnipeEngine: @unchecked Sendable {
             if code == 429 || code == 10002 || msg.contains("频繁") || msg.contains("限流") {
                 return SnapResult(items: out, rateLimited: true)
             }
-            if code == 401 || code == 403 {
-                return SnapResult(items: [], error: "鉴权失败 c=\(code)")
+            if code == 401 {
+                onLog("Token失效(c=401) · \(JwtUtil.authExpiredTip)")
+                return SnapResult(items: [], error: "鉴权失败 c=401")
+            }
+            if code == 403 {
+                return SnapResult(items: [], error: "鉴权失败 c=403")
             }
             if code != 0 && code != -1 && out.isEmpty && page == 1 && r["data"] == nil {
                 return SnapResult(items: [], error: "c=\(code) \(String(msg.prefix(40)))")

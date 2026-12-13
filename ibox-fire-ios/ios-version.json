@@ -1,5 +1,5 @@
 {
-  "versionName": "1.0.41",
-  "build": 52,
-  "notes": "科技功能 401/token 失效自动退号并切到上号"
+  "versionName": "1.0.42",
+  "build": 53,
+  "notes": "凡 401 一律按 token 失效退号并切上号"
 }

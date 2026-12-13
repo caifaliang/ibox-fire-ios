@@ -610,7 +610,7 @@ final class AppViewModel: ObservableObject {
     private var authKickInFlight = false
     private var lastAuthKickAt: TimeInterval = 0
 
-    /// 401 / token 无效：停任务、剔除当前号、清会话、跳上号。403/业务401 勿调。
+    /// 凡 401 / token 无效：停任务、剔除当前号、清会话、跳上号。403 勿调。
     func onIboxAuthExpired(_ reason: String = JwtUtil.authExpiredTip) {
         if !iboxLoggedIn && iboxToken.isEmpty { return }
         if loginLoading { return }
@@ -639,17 +639,17 @@ final class AppViewModel: ObservableObject {
     private func looksLikeIboxTokenDead(_ msg: String) -> Bool {
         let m = msg.trimmingCharacters(in: .whitespacesAndNewlines)
         if m.isEmpty { return false }
-        if m.contains("业务401") { return false }
         if m.localizedCaseInsensitiveContains("HTTP 403") { return false }
         if m.range(of: #"\bc[=:]?\s*403\b"#, options: .regularExpression) != nil { return false }
+        // 约定：所有 401 = token 失效
+        if m.localizedCaseInsensitiveContains("HTTP 401") || m.contains("业务401") ||
+            m.range(of: #"\bc[=:]?\s*401\b"#, options: .regularExpression) != nil {
+            return true
+        }
         if m.contains(JwtUtil.authExpiredTip) { return true }
         if m.contains("Token失效") || m.contains("Token 失效") ||
             m.contains("token已失效") || m.contains("Token 可能失效") ||
             m.contains("Token已过期") || m.contains("Token 已过期") {
-            return true
-        }
-        if m.localizedCaseInsensitiveContains("HTTP 401"),
-           m.localizedCaseInsensitiveContains("Token") || m.contains("失效") || m.contains("过期") {
             return true
         }
         return JwtUtil.isAuthFail(code: 0, message: m) &&
