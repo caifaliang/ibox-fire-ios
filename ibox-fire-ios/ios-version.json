@@ -1,7 +1,5 @@
 {
-  "versionName": "1.0.40",
-  "build": "51",
-  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=51",
-  "notes": "上号卡片点选切换/设寄售支付密码/紧凑布局；爬仓时段榜整行可点",
-  "force": false
+  "versionName": "1.0.41",
+  "build": 52,
+  "notes": "科技功能 401/token 失效自动退号并切到上号"
 }

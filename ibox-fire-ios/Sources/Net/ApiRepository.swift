@@ -1355,7 +1355,7 @@ final class ApiRepository {
         let path = "/public-service/markets/segments?timeRange=\(timeRange)&pageNo=1&pageSize=50"
         let data = try await iboxGet(path, token: tok)
         let code = JSONX.code(data)
-        if code == 401 || code == 403 {
+        if code == 401 {
             throw NSError(domain: "market", code: Int(code), userInfo: [NSLocalizedDescriptionKey: JwtUtil.authExpiredTip])
         }
         let list = JSONX.dataList(data)
@@ -1402,7 +1402,7 @@ final class ApiRepository {
         }
         let data = try await iboxGet(path, token: tok)
         let code = JSONX.code(data)
-        if code == 401 || code == 403 {
+        if code == 401 {
             throw NSError(domain: "market", code: Int(code), userInfo: [NSLocalizedDescriptionKey: JwtUtil.authExpiredTip])
         }
         let raw = JSONX.dataList(data)

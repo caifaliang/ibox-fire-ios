@@ -429,6 +429,8 @@ final class AppViewModel: ObservableObject {
     @Published var iboxAccounts: [IboxAccount] = []
     @Published var iboxAccountsBusy = false
     @Published var iboxAccountMsg = ""
+    /// 科技鉴权失效后递增，ShellHost 切到「上号」
+    @Published var pendingAccountsNavTick: Int = 0
     @Published var iboxH5BindSession = false
 
     private let prefs = UserDefaults.standard
@@ -599,6 +601,61 @@ final class AppViewModel: ObservableObject {
         Haptics.fromLog(msg: msg, type: type)
         // 通知栏成功弹窗（对齐 Android SuccessNotifier）
         SuccessNotifier.onLog(kind: m.rawValue, msg: msg)
+        // 科技功能票死文案 → 退号并切上号
+        if looksLikeIboxTokenDead(msg), iboxLoggedIn || !iboxToken.isEmpty {
+            onIboxAuthExpired(msg.contains(JwtUtil.authExpiredTip) ? JwtUtil.authExpiredTip : String(msg.prefix(80)))
+        }
+    }
+
+    private var authKickInFlight = false
+    private var lastAuthKickAt: TimeInterval = 0
+
+    /// 401 / token 无效：停任务、剔除当前号、清会话、跳上号。403/业务401 勿调。
+    func onIboxAuthExpired(_ reason: String = JwtUtil.authExpiredTip) {
+        if !iboxLoggedIn && iboxToken.isEmpty { return }
+        if loginLoading { return }
+        let now = Date().timeIntervalSince1970
+        if authKickInFlight || now - lastAuthKickAt < 2.5 { return }
+        authKickInFlight = true
+        lastAuthKickAt = now
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            defer { self.authKickInFlight = false }
+            self.stopAllTasks()
+            let tip = reason.isEmpty ? JwtUtil.authExpiredTip : String(reason.prefix(120))
+            let tok = JwtUtil.normalize(self.iboxToken)
+            let curId = self.accountStore.active()?.id
+                ?? self.accountStore.load().first(where: { $0.token == tok })?.id
+            if let curId {
+                self.accountStore.remove(curId)
+            }
+            self.clearIboxSessionAndUi()
+            self.iboxLoginError = tip
+            self.iboxAccountMsg = "\(tip) · 已退出，请重新上号"
+            self.pendingAccountsNavTick &+= 1
+        }
+    }
+
+    private func looksLikeIboxTokenDead(_ msg: String) -> Bool {
+        let m = msg.trimmingCharacters(in: .whitespacesAndNewlines)
+        if m.isEmpty { return false }
+        if m.contains("业务401") { return false }
+        if m.localizedCaseInsensitiveContains("HTTP 403") { return false }
+        if m.range(of: #"\bc[=:]?\s*403\b"#, options: .regularExpression) != nil { return false }
+        if m.contains(JwtUtil.authExpiredTip) { return true }
+        if m.contains("Token失效") || m.contains("Token 失效") ||
+            m.contains("token已失效") || m.contains("Token 可能失效") ||
+            m.contains("Token已过期") || m.contains("Token 已过期") {
+            return true
+        }
+        if m.localizedCaseInsensitiveContains("HTTP 401"),
+           m.localizedCaseInsensitiveContains("Token") || m.contains("失效") || m.contains("过期") {
+            return true
+        }
+        return JwtUtil.isAuthFail(code: 0, message: m) &&
+            (m.localizedCaseInsensitiveContains("token") ||
+                m.contains("登录过期") || m.contains("重新登陆") || m.contains("重新登录") ||
+                m.contains("登录失效") || m.contains("登陆失效"))
     }
 
     func ensureOpsLogsLoaded() {

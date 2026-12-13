@@ -178,8 +178,8 @@ final class QueryEngine: @unchecked Sendable {
                 backoff = min(backoff * 2, 30_000)
                 continue
             }
-            if JwtUtil.isAuthFail(code: code, message: msg) {
-                onLog("Token失效 c=\(code)")
+            if JwtUtil.isAuthFail(code: code, message: msg) && code != 403 {
+                onLog("Token失效 c=\(code) · \(JwtUtil.authExpiredTip)")
                 return nil
             }
             onLog("查询失败 c=\(code) \(msg.prefix(40))")
