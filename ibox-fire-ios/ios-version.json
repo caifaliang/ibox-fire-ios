@@ -1,5 +1,5 @@
 {
-  "versionName": "1.0.42",
-  "build": 53,
-  "notes": "凡 401 一律按 token 失效退号并切上号"
+  "versionName": "1.0.43",
+  "build": 54,
+  "notes": "公告锁对齐PC：移入集合P1 + 标题快路径"
 }
