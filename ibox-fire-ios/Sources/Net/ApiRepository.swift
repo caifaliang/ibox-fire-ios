@@ -318,6 +318,45 @@ final class ApiRepository {
         )
     }
 
+    /// iBox 上号后同步持仓快照到站点（需已登录网站会员）。
+    func reportIboxPresence(
+        platformToken: String,
+        iboxToken: String,
+        health: String = "",
+        portfolio: [String: Any]? = nil
+    ) async throws {
+        let pt = platformToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tok = JwtUtil.normalize(iboxToken)
+        guard !pt.isEmpty else {
+            throw NSError(domain: "site", code: 1, userInfo: [NSLocalizedDescriptionKey: "no site token"])
+        }
+        guard !tok.isEmpty else {
+            throw NSError(domain: "site", code: 1, userInfo: [NSLocalizedDescriptionKey: "no ibox token"])
+        }
+        var body: [String: Any] = ["token": tok, "health": health]
+        if let portfolio { body["portfolio"] = portfolio }
+        var req = URLRequest(url: URL(string: "\(base())/snipe/presence")!)
+        req.httpMethod = "POST"
+        req.setValue(JwtUtil.bearer(pt), forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        req.timeoutInterval = 12
+        let (data, resp) = try await siteSession().data(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        if code == 401 || code == 403 {
+            throw NSError(domain: "site", code: code, userInfo: [NSLocalizedDescriptionKey: "网站登录失效"])
+        }
+        if code >= 400 {
+            let msg = String(data: data, encoding: .utf8)?.prefix(80) ?? ""
+            throw NSError(domain: "site", code: code, userInfo: [NSLocalizedDescriptionKey: "sync fail \(code): \(msg)"])
+        }
+        let o = jsonObject(data)
+        if (o["status"] as? String) == "error" {
+            let msg = (o["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw NSError(domain: "site", code: 2, userInfo: [NSLocalizedDescriptionKey: (msg?.isEmpty == false ? msg! : "sync fail")])
+        }
+    }
+
     func fetchUserProxy(platformToken: String) async throws -> String {
         // 对齐 Android：优先 /auth/user/proxy，兼容旧 /auth/proxy
         for path in ["/auth/user/proxy", "/auth/proxy"] {
@@ -1355,7 +1394,7 @@ final class ApiRepository {
         let path = "/public-service/markets/segments?timeRange=\(timeRange)&pageNo=1&pageSize=50"
         let data = try await iboxGet(path, token: tok)
         let code = JSONX.code(data)
-        if code == 401 || code == 403 {
+        if code == 401 {
             throw NSError(domain: "market", code: Int(code), userInfo: [NSLocalizedDescriptionKey: JwtUtil.authExpiredTip])
         }
         let list = JSONX.dataList(data)
@@ -1402,7 +1441,7 @@ final class ApiRepository {
         }
         let data = try await iboxGet(path, token: tok)
         let code = JSONX.code(data)
-        if code == 401 || code == 403 {
+        if code == 401 {
             throw NSError(domain: "market", code: Int(code), userInfo: [NSLocalizedDescriptionKey: JwtUtil.authExpiredTip])
         }
         let raw = JSONX.dataList(data)
@@ -1679,6 +1718,65 @@ final class ApiRepository {
             let gid = JSONX.int64Val(a["group_id"]) ?? 0
             guard gid > 0 else { return nil }
             return FollowItem(groupId: gid, groupName: JSONX.stringVal(a["group_name"]))
+        }
+    }
+
+    // MARK: - 本机持仓活扫（白名单账号）
+
+    func fetchWarehouseSsoPool(platformToken: String, limit: Int = 2000) async throws -> [String] {
+        let lim = max(50, min(10000, limit))
+        var req = URLRequest(url: URL(string: "\(base())/warehouse/sso-pool?limit=\(lim)&unlocked_only=true")!)
+        req.httpMethod = "GET"
+        req.setValue(JwtUtil.bearer(platformToken), forHTTPHeaderField: "Authorization")
+        let (data, resp) = try await siteSession(timeout: 30).data(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        let o = jsonObject(data)
+        if code == 403 {
+            throw NSError(domain: "warehouse", code: 403, userInfo: [NSLocalizedDescriptionKey: (o["detail"] as? String) ?? "无本机活扫权限"])
+        }
+        if code == 401 {
+            throw NSError(domain: "warehouse", code: 401, userInfo: [NSLocalizedDescriptionKey: "请先登录网站账号"])
+        }
+        guard (o["ok"] as? Bool) == true else {
+            throw NSError(domain: "warehouse", code: code, userInfo: [NSLocalizedDescriptionKey: (o["detail"] as? String) ?? (o["message"] as? String) ?? "拉取地址库失败"])
+        }
+        let raw = o["ssos"] as? [Any] ?? []
+        return raw.compactMap { $0 as? String }.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+
+    func finalizeLocalLiveHold(
+        platformToken: String,
+        gid: Int64,
+        name: String,
+        summary: LocalLiveHoldSummary
+    ) async throws {
+        let body: [String: Any] = [
+            "gid": gid,
+            "name": name,
+            "holds": summary.holds,
+            "ok": summary.okCount,
+            "locked": summary.locked,
+            "rate": summary.rate,
+            "errors": summary.errors,
+            "done": summary.done,
+            "total": summary.total,
+            "locked_ssos": summary.lockedSsos,
+            "stopped": summary.stopped || summary.rateHit,
+        ]
+        var req = URLRequest(url: URL(string: "\(base())/warehouse/local-live/finalize")!)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(JwtUtil.bearer(platformToken), forHTTPHeaderField: "Authorization")
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, resp) = try await siteSession(timeout: 30).data(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        let o = jsonObject(data)
+        if code >= 400 || (o["ok"] as? Bool) == false {
+            throw NSError(
+                domain: "warehouse",
+                code: code,
+                userInfo: [NSLocalizedDescriptionKey: (o["detail"] as? String) ?? (o["message"] as? String) ?? "结果保存失败"]
+            )
         }
     }
 }

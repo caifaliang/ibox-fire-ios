@@ -67,6 +67,9 @@ struct PacangDetailPane: View {
                     detailTab("查挂单", key: "ladder")
                     detailTab("查求购", key: "purchase")
                     detailTab("寄售", key: "consignment")
+                    if LocalLiveHoldGate.canUse(siteUsername: vm.siteUser?.username) {
+                        detailTab("本机活扫", key: "livehold")
+                    }
                 }
                 .padding(4)
             }
@@ -79,6 +82,8 @@ struct PacangDetailPane: View {
                     TradeRecordsPane(listMaxHeight: nil)
                 case "ladder", "purchase":
                     ladderBody(isPurchase: tab == "purchase")
+                case "livehold":
+                    LocalLiveHoldPane(gid: item.id, name: item.name)
                 default:
                     consignBody
                 }

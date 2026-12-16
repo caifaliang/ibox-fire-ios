@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.36",
-  "build": "47",
-  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=47",
-  "notes": "官方H5增强诊断：多行API日志/挂起请求/复制诊断按钮",
-  "force": false
+  "versionName": "1.0.45",
+  "build": 56,
+  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire-1.0.45-b56.ipa?v=56",
+  "force": false,
+  "notes": "本机持仓活扫（白名单账号）：直连、固定2秒间隔、可暂停；扫SSO库匹配持仓分布"
 }
