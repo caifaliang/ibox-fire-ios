@@ -124,6 +124,8 @@ final class AppViewModel: ObservableObject {
 
     @Published var iboxLoggedIn = false
     @Published var iboxToken = ""
+    /// 续期票；短信登录写入，换票后覆盖；软失败勿清
+    @Published var iboxRefreshToken = ""
     @Published var iboxTokenInput = ""
     @Published var iboxPhone = ""
     @Published var iboxCode = ""
@@ -429,6 +431,8 @@ final class AppViewModel: ObservableObject {
     @Published var iboxAccounts: [IboxAccount] = []
     @Published var iboxAccountsBusy = false
     @Published var iboxAccountMsg = ""
+    /// 科技鉴权失效后递增，ShellHost 切到「上号」
+    @Published var pendingAccountsNavTick: Int = 0
     @Published var iboxH5BindSession = false
 
     private let prefs = UserDefaults.standard
@@ -439,6 +443,7 @@ final class AppViewModel: ObservableObject {
 
     private let kSite = "ibox.site.token"
     private let kIbox = "ibox.jwt"
+    private let kIboxRefresh = "ibox.refresh"
     private let kNb = "ibox.nb.token"
     private let kTs = "ibox.ts.token"
     private let kTsAccount = "ibox.ts.account"
@@ -481,10 +486,18 @@ final class AppViewModel: ObservableObject {
         if let t = prefs.string(forKey: kSite), !t.isEmpty {
             Task { await restoreSite(t) }
         }
-        if let t = prefs.string(forKey: kIbox), !t.isEmpty, !JwtUtil.isExpired(t) {
-            iboxToken = t
-            iboxLoggedIn = true
-            Task { await onIboxReady() }
+        let savedRefresh = prefs.string(forKey: kIboxRefresh)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if let t = prefs.string(forKey: kIbox), !t.isEmpty {
+            // access 已过且无续期票才跳过；有续期票留给 ensureFresh
+            if !JwtUtil.isExpired(t) || !savedRefresh.isEmpty {
+                iboxToken = t
+                iboxRefreshToken = savedRefresh
+                iboxLoggedIn = true
+                Task { await onIboxReady() }
+            } else {
+                prefs.removeObject(forKey: kIbox)
+                prefs.removeObject(forKey: kIboxRefresh)
+            }
         }
         hydrateIboxAccounts()
         ensureOpsLogsLoaded()
@@ -599,6 +612,61 @@ final class AppViewModel: ObservableObject {
         Haptics.fromLog(msg: msg, type: type)
         // 通知栏成功弹窗（对齐 Android SuccessNotifier）
         SuccessNotifier.onLog(kind: m.rawValue, msg: msg)
+        // 科技功能票死文案 → 退号并切上号
+        if looksLikeIboxTokenDead(msg), iboxLoggedIn || !iboxToken.isEmpty {
+            onIboxAuthExpired(msg.contains(JwtUtil.authExpiredTip) ? JwtUtil.authExpiredTip : String(msg.prefix(80)))
+        }
+    }
+
+    private var authKickInFlight = false
+    private var lastAuthKickAt: TimeInterval = 0
+
+    /// 凡 401 / token 无效：停任务、剔除当前号、清会话、跳上号。403 勿调。
+    func onIboxAuthExpired(_ reason: String = JwtUtil.authExpiredTip) {
+        if !iboxLoggedIn && iboxToken.isEmpty { return }
+        if loginLoading { return }
+        let now = Date().timeIntervalSince1970
+        if authKickInFlight || now - lastAuthKickAt < 2.5 { return }
+        authKickInFlight = true
+        lastAuthKickAt = now
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            defer { self.authKickInFlight = false }
+            self.stopAllTasks()
+            let tip = reason.isEmpty ? JwtUtil.authExpiredTip : String(reason.prefix(120))
+            let tok = JwtUtil.normalize(self.iboxToken)
+            let curId = self.accountStore.active()?.id
+                ?? self.accountStore.load().first(where: { $0.token == tok })?.id
+            if let curId {
+                self.accountStore.remove(curId)
+            }
+            self.clearIboxSessionAndUi()
+            self.iboxLoginError = tip
+            self.iboxAccountMsg = "\(tip) · 已退出，请重新上号"
+            self.pendingAccountsNavTick &+= 1
+        }
+    }
+
+    private func looksLikeIboxTokenDead(_ msg: String) -> Bool {
+        let m = msg.trimmingCharacters(in: .whitespacesAndNewlines)
+        if m.isEmpty { return false }
+        if m.localizedCaseInsensitiveContains("HTTP 403") { return false }
+        if m.range(of: #"\bc[=:]?\s*403\b"#, options: .regularExpression) != nil { return false }
+        // 约定：所有 401 = token 失效
+        if m.localizedCaseInsensitiveContains("HTTP 401") || m.contains("业务401") ||
+            m.range(of: #"\bc[=:]?\s*401\b"#, options: .regularExpression) != nil {
+            return true
+        }
+        if m.contains(JwtUtil.authExpiredTip) { return true }
+        if m.contains("Token失效") || m.contains("Token 失效") ||
+            m.contains("token已失效") || m.contains("Token 可能失效") ||
+            m.contains("Token已过期") || m.contains("Token 已过期") {
+            return true
+        }
+        return JwtUtil.isAuthFail(code: 0, message: m) &&
+            (m.localizedCaseInsensitiveContains("token") ||
+                m.contains("登录过期") || m.contains("重新登陆") || m.contains("重新登录") ||
+                m.contains("登录失效") || m.contains("登陆失效"))
     }
 
     func ensureOpsLogsLoaded() {
@@ -717,10 +785,125 @@ final class AppViewModel: ObservableObject {
     }
 
     private func onIboxReady() async {
+        _ = await ensureFreshIboxAccess(slackMs: 2 * 60 * 60 * 1000)
         syncAlertStore()
         await refreshActivities("")
         await refreshPresaleList(silent: true)
         await refreshAllQuotas(force: true)
+        await syncIboxHoldingsSnapshot()
+    }
+
+    /// H5 注入用：当前号续期票
+    func currentRefreshToken() -> String {
+        let s = iboxRefreshToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !s.isEmpty { return s }
+        return accountStore.active()?.refreshToken.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    func currentLoginDeviceId() -> String { api.currentLoginDeviceId() }
+
+    /**
+     access 临近过期时用 refresh 换新票；成功后旋转并持久化新 refresh。
+     access 仍有余量时：续期失败不踢人、不清 refresh（软失败）。
+     */
+    @discardableResult
+    func ensureFreshIboxAccess(slackMs: Int64 = 30 * 60 * 1000, force: Bool = false) async -> Bool {
+        var access = JwtUtil.normalize(iboxToken)
+        guard !access.isEmpty else { return false }
+        let left = JwtUtil.leftMs(access)
+        if !force && left > slackMs { return true }
+        var refresh = iboxRefreshToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if refresh.isEmpty {
+            refresh = accountStore.active()?.refreshToken.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        }
+        if refresh.isEmpty { return left > 0 }
+        let did = api.currentLoginDeviceId()
+        do {
+            let nr = try await LocalSailAuth.refreshAccess(refreshToken: refresh, deviceId: did)
+            let clean = JwtUtil.normalize(nr.token)
+            let newRt = nr.refreshToken.trimmingCharacters(in: .whitespacesAndNewlines)
+            await MainActor.run {
+                self.iboxToken = clean
+                self.iboxRefreshToken = newRt.isEmpty ? refresh : newRt
+                self.iboxLoggedIn = true
+                self.prefs.set(clean, forKey: self.kIbox)
+                self.prefs.set(self.iboxRefreshToken, forKey: self.kIboxRefresh)
+                if let id = self.accountStore.active()?.id {
+                    self.accountStore.update(id) {
+                        var a = $0
+                        a.token = clean
+                        a.refreshToken = self.iboxRefreshToken
+                        return a
+                    }
+                } else {
+                    self.upsertIboxAccountFromSession()
+                }
+                self.iboxAccounts = self.accountStore.load()
+                self.appendLog("iBox access 已续期", type: "buy")
+            }
+            return true
+        } catch {
+            let err = error.localizedDescription
+            let authDead = err.hasPrefix("AUTH_EXPIRED:")
+            if left > 0 {
+                await MainActor.run {
+                    self.appendLog(
+                        "iBox 续期暂未成功（access 仍有效）：\(String(err.replacingOccurrences(of: "AUTH_EXPIRED:", with: "").prefix(60)))",
+                        type: "buy"
+                    )
+                }
+                return true
+            }
+            if authDead {
+                await MainActor.run {
+                    self.appendLog("iBox 续期票已失效，请重新登录", type: "error")
+                    self.onIboxAuthExpired(JwtUtil.authExpiredTip)
+                }
+                return false
+            }
+            await MainActor.run {
+                self.appendLog("iBox 续期失败：\(String(err.prefix(60)))", type: "error")
+            }
+            return false
+        }
+    }
+
+    /// iBox 上号/切号后：本机拉持仓并同步到站点快照（需已登录网站会员）。
+    private func syncIboxHoldingsSnapshot() async {
+        guard let ptRaw = siteUser?.token else { return }
+        let pt = ptRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pt.isEmpty else { return }
+        let tok = JwtUtil.normalize(iboxToken)
+        guard !tok.isEmpty else { return }
+        var items: [[String: Any]] = []
+        var kindsHint = 0
+        var holdSum = 0
+        var page = 1
+        while items.count < 80 && page <= 4 {
+            do {
+                let r = try await HoldingsBrowse.page(token: tok, pageNo: page)
+                if page == 1 { kindsHint = r.total }
+                for g in r.items {
+                    items.append(["name": String(g.name.prefix(80)), "holdNum": g.holdNum])
+                    holdSum += max(0, g.holdNum)
+                    if items.count >= 80 { break }
+                }
+                if !r.hasMore { break }
+                page += 1
+            } catch {
+                break
+            }
+        }
+        var portfolio: [String: Any]? = nil
+        if !items.isEmpty || kindsHint > 0 {
+            portfolio = [
+                "status": "ok",
+                "totalHoldings": holdSum,
+                "totalKinds": kindsHint > 0 ? kindsHint : items.count,
+                "items": items,
+            ]
+        }
+        _ = try? await api.reportIboxPresence(platformToken: pt, iboxToken: tok, health: "ok", portfolio: portfolio)
     }
 
     func saveProxyExtractUrl() {
@@ -868,18 +1051,24 @@ final class AppViewModel: ObservableObject {
                 persistActiveIboxPasswordsFromUi()
                 buyPayPwd = ""
                 consignPwd = ""
+                let pastedRefresh = JwtUtil.extractRefresh(raw)
                 let (token, uid) = try await api.verifyIboxToken(raw)
                 iboxToken = token
+                if !pastedRefresh.isEmpty { iboxRefreshToken = pastedRefresh }
                 iboxLoggedIn = true
                 // 禁止沿用上一号手机号：Token 登录本身没有短信手机号
                 iboxPhone = ""
                 iboxLoginError = ""
                 loginLoading = false
                 prefs.set(token, forKey: kIbox)
+                if !pastedRefresh.isEmpty {
+                    prefs.set(pastedRefresh, forKey: kIboxRefresh)
+                }
                 prefs.removeObject(forKey: kPhone)
                 upsertIboxAccountFromSession(uid: uid, loginVia: "token")
-                iboxAccountMsg = "Token 登录成功 · UID \(uid)"
-                appendLog("iBox Token 登录 UID=\(uid)", type: "buy")
+                let rtHint = pastedRefresh.isEmpty ? "" : " · 已存续期票"
+                iboxAccountMsg = "Token 登录成功 · UID \(uid)\(rtHint)"
+                appendLog("iBox Token 登录 UID=\(uid)\(rtHint)", type: "buy")
                 await onIboxReady()
             } catch {
                 iboxLoginError = error.localizedDescription
@@ -971,16 +1160,19 @@ final class AppViewModel: ObservableObject {
                 buyPayPwd = ""
                 consignPwd = ""
                 let did = api.currentLoginDeviceId()
-                let (token, uid) = try await LocalSailAuth.loginVerify(phone: phone, code: iboxCode, deviceId: did)
-                iboxToken = token
+                let lr = try await LocalSailAuth.loginVerify(phone: phone, code: iboxCode, deviceId: did)
+                iboxToken = lr.token
+                iboxRefreshToken = lr.refreshToken.trimmingCharacters(in: .whitespacesAndNewlines)
                 iboxPhone = phone
                 iboxLoggedIn = true
                 loginLoading = false
-                prefs.set(token, forKey: kIbox)
+                prefs.set(lr.token, forKey: kIbox)
+                prefs.set(iboxRefreshToken, forKey: kIboxRefresh)
                 prefs.set(phone, forKey: kPhone)
-                upsertIboxAccountFromSession(uid: uid, loginVia: "sms")
-                iboxAccountMsg = "登录成功，已加入号池 · \(phone)"
-                appendLog("iBox 登录成功 \(phone) UID=\(uid)", type: "buy")
+                upsertIboxAccountFromSession(uid: lr.uid, loginVia: "sms")
+                let rtHint = iboxRefreshToken.isEmpty ? "" : " · 已存续期票"
+                iboxAccountMsg = "登录成功，已加入号池 · \(phone)\(rtHint)"
+                appendLog("iBox 登录成功 \(phone) UID=\(lr.uid)\(rtHint)", type: "buy")
                 await onIboxReady()
             } catch {
                 iboxLoginError = error.localizedDescription
@@ -1002,6 +1194,7 @@ final class AppViewModel: ObservableObject {
     private func clearIboxSessionAndUi() {
         iboxLoggedIn = false
         iboxToken = ""
+        iboxRefreshToken = ""
         selectedActivity = nil
         presaleSelected = nil
         precisionSelectedOrder = nil
@@ -1011,6 +1204,7 @@ final class AppViewModel: ObservableObject {
         buyPayPwd = ""
         consignPwd = ""
         prefs.removeObject(forKey: kIbox)
+        prefs.removeObject(forKey: kIboxRefresh)
         iboxAccounts = accountStore.load()
         iboxAccountMsg = ""
     }
@@ -1030,6 +1224,7 @@ final class AppViewModel: ObservableObject {
                     phone: iboxPhone,
                     note: IboxAccountStore.defaultNote(phone: iboxPhone, uid: JwtUtil.uid(tok) ?? 0),
                     deviceId: api.currentLoginDeviceId(),
+                    refreshToken: iboxRefreshToken,
                     payPassword: buyPayPwd,
                     consignPassword: consignPwd,
                     active: true
@@ -1040,11 +1235,15 @@ final class AppViewModel: ObservableObject {
             if !active.active { accountStore.setActive(active.id) }
             iboxAccounts = accountStore.load()
             iboxToken = active.token
+            if !active.refreshToken.isEmpty {
+                iboxRefreshToken = active.refreshToken
+            }
             iboxLoggedIn = true
             if !active.phone.isEmpty { iboxPhone = active.phone }
             if !active.payPassword.isEmpty { buyPayPwd = active.payPassword }
             if !active.consignPassword.isEmpty { consignPwd = active.consignPassword }
             prefs.set(active.token, forKey: kIbox)
+            prefs.set(iboxRefreshToken, forKey: kIboxRefresh)
         } else {
             iboxAccounts = list
         }
@@ -1075,6 +1274,7 @@ final class AppViewModel: ObservableObject {
                 phone: phone,
                 note: IboxAccountStore.defaultNote(phone: phone, uid: u),
                 deviceId: api.currentLoginDeviceId(),
+                refreshToken: iboxRefreshToken.trimmingCharacters(in: .whitespacesAndNewlines),
                 payPassword: "",
                 consignPassword: "",
                 loginVia: via,
@@ -1112,6 +1312,7 @@ final class AppViewModel: ObservableObject {
         guard let acc = accountStore.load().first(where: { $0.id == id }) else { return }
         accountStore.setActive(id)
         iboxToken = acc.token
+        iboxRefreshToken = acc.refreshToken
         iboxLoggedIn = !acc.token.isEmpty
         iboxPhone = acc.isTokenLogin() ? "" : acc.phone
         buyPayPwd = acc.payPassword
@@ -1121,6 +1322,7 @@ final class AppViewModel: ObservableObject {
         precisionSelectedOrder = nil
         precisionSelectedHoldingId = 0
         prefs.set(acc.token, forKey: kIbox)
+        prefs.set(acc.refreshToken, forKey: kIboxRefresh)
         if acc.isTokenLogin() || acc.phone.isEmpty {
             prefs.removeObject(forKey: kPhone)
         } else {
@@ -1128,6 +1330,10 @@ final class AppViewModel: ObservableObject {
         }
         iboxAccounts = accountStore.load()
         iboxAccountMsg = "已切换：\(acc.note.isEmpty ? acc.displayLabel() : acc.note)"
+        Task {
+            _ = await ensureFreshIboxAccess(slackMs: 2 * 60 * 60 * 1000)
+            await syncIboxHoldingsSnapshot()
+        }
     }
 
     func deleteIboxAccount(_ id: String) {

@@ -8,6 +8,8 @@ struct IboxAccount: Identifiable, Equatable, Codable {
     var phone: String
     var note: String
     var deviceId: String
+    /// 登录返回的续期票；换票后须覆盖保存（一次性）
+    var refreshToken: String
     var payPassword: String
     var consignPassword: String
     /// sms / token；Token 登录无手机号时展示「Token登录」
@@ -26,6 +28,7 @@ struct IboxAccount: Identifiable, Equatable, Codable {
         phone: String = "",
         note: String = "",
         deviceId: String = "",
+        refreshToken: String = "",
         payPassword: String = "",
         consignPassword: String = "",
         loginVia: String = "",
@@ -40,6 +43,7 @@ struct IboxAccount: Identifiable, Equatable, Codable {
         self.phone = phone
         self.note = note
         self.deviceId = deviceId
+        self.refreshToken = refreshToken
         self.payPassword = payPassword
         self.consignPassword = consignPassword
         self.loginVia = loginVia
@@ -76,7 +80,8 @@ struct IboxAccount: Identifiable, Equatable, Codable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, token, uid, phone, note, deviceId, payPassword, consignPassword
+        case id, token, uid, phone, note, deviceId, refreshToken, refresh_token
+        case payPassword, consignPassword
         case loginVia, alive, issueHint, updatedAt, active
     }
 
@@ -88,6 +93,10 @@ struct IboxAccount: Identifiable, Equatable, Codable {
         phone = try c.decodeIfPresent(String.self, forKey: .phone) ?? ""
         note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
         deviceId = try c.decodeIfPresent(String.self, forKey: .deviceId) ?? ""
+        let rt = try c.decodeIfPresent(String.self, forKey: .refreshToken)
+            ?? c.decodeIfPresent(String.self, forKey: .refresh_token)
+            ?? ""
+        refreshToken = rt
         payPassword = try c.decodeIfPresent(String.self, forKey: .payPassword) ?? ""
         consignPassword = try c.decodeIfPresent(String.self, forKey: .consignPassword) ?? ""
         loginVia = try c.decodeIfPresent(String.self, forKey: .loginVia) ?? ""
@@ -95,5 +104,23 @@ struct IboxAccount: Identifiable, Equatable, Codable {
         issueHint = try c.decodeIfPresent(String.self, forKey: .issueHint) ?? ""
         updatedAt = try c.decodeIfPresent(TimeInterval.self, forKey: .updatedAt) ?? Date().timeIntervalSince1970
         active = try c.decodeIfPresent(Bool.self, forKey: .active) ?? false
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(token, forKey: .token)
+        try c.encode(uid, forKey: .uid)
+        try c.encode(phone, forKey: .phone)
+        try c.encode(note, forKey: .note)
+        try c.encode(deviceId, forKey: .deviceId)
+        try c.encode(refreshToken, forKey: .refreshToken)
+        try c.encode(payPassword, forKey: .payPassword)
+        try c.encode(consignPassword, forKey: .consignPassword)
+        try c.encode(loginVia, forKey: .loginVia)
+        try c.encodeIfPresent(alive, forKey: .alive)
+        try c.encode(issueHint, forKey: .issueHint)
+        try c.encode(updatedAt, forKey: .updatedAt)
+        try c.encode(active, forKey: .active)
     }
 }

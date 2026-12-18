@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.45",
-  "build": 56,
-  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire-1.0.45-b56.ipa?v=56",
+  "versionName": "1.0.47",
+  "build": 58,
+  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire-1.0.47-b58.ipa?v=58",
   "force": false,
-  "notes": "本机持仓活扫（白名单账号）：直连、固定2秒间隔、可暂停；扫SSO库匹配持仓分布"
+  "notes": "短信登录持久续期票；access 临近过期自动换新；H5 注入 refresh；软失败不清票"
 }

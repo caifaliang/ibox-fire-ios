@@ -85,6 +85,13 @@ struct ShellHost: View {
                     }
                 }
             }
+            .onChange(of: vm.pendingAccountsNavTick) { _ in
+                // 科技鉴权失效：退号后切到「上号」
+                h5Visible = false
+                nbH5Visible = false
+                shellTab = .accounts
+                showHub = true
+            }
 
             if !h5Visible && !nbH5Visible, shellTab == .tech || shellTab == .running, let dock = primaryRunningLabel() {
                 VStack {
@@ -130,8 +137,11 @@ struct ShellHost: View {
                         showHub = true
                     },
                     token: vm.iboxToken,
-                    refreshToken: "",
-                    deviceId: IboxClient.makeDeviceId(vm.iboxToken),
+                    refreshToken: vm.currentRefreshToken(),
+                    deviceId: {
+                        let did = vm.currentLoginDeviceId()
+                        return did.isEmpty ? IboxClient.makeDeviceId(vm.iboxToken) : did
+                    }(),
                     uid: JwtUtil.uid(vm.iboxToken) ?? 0
                 )
                 .environmentObject(vm)

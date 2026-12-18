@@ -57,6 +57,41 @@ enum JwtUtil {
         return t.filter { !$0.isWhitespace }
     }
 
+    /// 从脏粘贴中取 refreshToken（登录 JSON / Cookie refreshToken=）。
+    static func extractRefresh(_ raw: String) -> String {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { return "" }
+        if text.hasPrefix("{"), text.contains("refreshToken") || text.contains("refresh_token") {
+            if let data = text.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                let d = (obj["data"] as? [String: Any]) ?? obj
+                for k in ["refreshToken", "refresh_token"] {
+                    if let s = d[k] as? String {
+                        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !t.isEmpty { return t }
+                    }
+                }
+            }
+        }
+        if let m = text.range(
+            of: #"(?:^|[;\s])refreshToken=([A-Za-z0-9._\-]+)"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) {
+            let s = String(text[m])
+            if let eq = s.range(of: "=") {
+                let v = String(s[eq.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !v.isEmpty { return v }
+            }
+        }
+        return ""
+    }
+
+    /// access 剩余毫秒；无 exp 视为 0
+    static func leftMs(_ token: String) -> Int64 {
+        guard let expSec = exp(token) else { return 0 }
+        return expSec * 1000 - Int64(Date().timeIntervalSince1970 * 1000)
+    }
+
     static func bearer(_ token: String) -> String {
         "Bearer \(normalize(token))"
     }
