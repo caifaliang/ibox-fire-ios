@@ -1744,6 +1744,31 @@ final class ApiRepository {
         return raw.compactMap { $0 as? String }.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
     }
 
+    /// 日活票车道（白名单）：多票轮询扫 SSO，规避单票 ~20 次上限
+    func fetchLocalLiveLaneTokens(platformToken: String, limit: Int = 24) async throws -> [String] {
+        let lim = max(1, min(60, limit))
+        var req = URLRequest(url: URL(string: "\(base())/warehouse/local-live/lane-tokens?limit=\(lim)&min_left_s=120")!)
+        req.httpMethod = "GET"
+        req.setValue(JwtUtil.bearer(platformToken), forHTTPHeaderField: "Authorization")
+        let (data, resp) = try await siteSession(timeout: 30).data(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        let o = jsonObject(data)
+        if code == 403 {
+            throw NSError(domain: "warehouse", code: 403, userInfo: [NSLocalizedDescriptionKey: (o["detail"] as? String) ?? "无本机活扫权限"])
+        }
+        if code == 401 {
+            throw NSError(domain: "warehouse", code: 401, userInfo: [NSLocalizedDescriptionKey: "请先登录网站账号"])
+        }
+        guard (o["ok"] as? Bool) == true else {
+            throw NSError(domain: "warehouse", code: code, userInfo: [NSLocalizedDescriptionKey: (o["detail"] as? String) ?? (o["message"] as? String) ?? "拉取车道票失败"])
+        }
+        let lanes = o["lanes"] as? [[String: Any]] ?? []
+        return lanes.compactMap { row in
+            let t = (row["token"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return t.isEmpty ? nil : t
+        }
+    }
+
     func finalizeLocalLiveHold(
         platformToken: String,
         gid: Int64,

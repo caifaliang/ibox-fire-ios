@@ -65,7 +65,7 @@ final class SellEngine: @unchecked Sendable {
             let poMsg = JSONX.message(poData)
             switch poCode {
             case 401:
-                onLog(JwtUtil.authExpiredTip); return sold
+                onLog("Token失效(401) · \(JwtUtil.authExpiredTip)"); return sold
             case 403:
                 onLog("求购接口 403 风控/限流，稍后重试")
                 try await Task.sleep(nanoseconds: 2_000_000_000); continue

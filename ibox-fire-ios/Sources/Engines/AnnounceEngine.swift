@@ -123,12 +123,15 @@ final class AnnounceEngine: @unchecked Sendable {
 
     private func handleNewNotice(client: IboxClient, uid: Int64, mode: String, nid: String, titleHint: String) async -> Int {
         let t0 = Date()
-        onLog("发现新公告 #\(nid.prefix(12)) \(titleHint.prefix(24)) · 拉详情…")
+        let fast = AnnounceParser.titleFastLockable(titleHint)
+        onLog("发现新公告 #\(nid.prefix(12)) \(titleHint.prefix(24)) · \(fast ? "标题快路径·" : "")拉详情…")
         var title = titleHint
         var content = ""
         if let detail = await fetchBulletinDetail(nid) {
             title = detail.0.isEmpty ? title : detail.0
             content = detail.1
+        } else if fast {
+            onLog("新公告 #\(nid.prefix(12)) 拉详情失败 · 仅标题快路径（P1移入/限价或持有）")
         } else {
             onLog("新公告 #\(nid.prefix(12)) 拉详情失败，跳过")
             return 0

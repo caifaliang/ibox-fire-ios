@@ -22,7 +22,7 @@ struct LocalLiveHoldPane: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("本机持仓活扫")
                     .font(.system(size: 15, weight: .semibold))
-                Text("用当前登录票、本机直连、固定间隔 \(LocalLiveHoldGate.gapMs / 1000) 秒扫地址库，汇总本藏品持仓分布。不经代理。")
+                Text("本机出口 other 扇出约 20 次触顶（锁仓也计）。每批 ≤\(LocalLiveHoldGate.sessionBizCap)，间隔 3.5～5.5s；触顶后被动冷却 ≥\(LocalLiveHoldGate.coolHintSec / 60) 分钟再续扫。同出口多票不加配额。")
                     .font(.system(size: 11))
                     .foregroundStyle(Palette.textMuted)
 
@@ -146,12 +146,33 @@ struct LocalLiveHoldPane: View {
                 busy = false
                 return
             }
-            msg = "本机直连 · 固定 \(LocalLiveHoldGate.gapMs / 1000)s · \(slice.count) 地址"
+            msg = "拉取日活车道票…"
+            var lanes: [String] = []
+            do {
+                lanes = try await vm.api.fetchLocalLiveLaneTokens(platformToken: pt, limit: 24)
+            } catch {
+                lanes = []
+            }
+            if lanes.isEmpty {
+                lanes = [vm.iboxToken]
+                msg = "单票模式 · 本批≤\(LocalLiveHoldGate.sessionBizCap) · \(slice.count) 地址"
+            } else {
+                msg = "本批≤\(LocalLiveHoldGate.sessionBizCap)（同出口多票不加配额）· \(slice.count) 地址"
+            }
+            // 断点：从上次 cursor 续扫
+            let cursorKey = "localLiveCursor.\(gid)"
+            let cursor = max(0, UserDefaults.standard.integer(forKey: cursorKey))
+            let work = cursor < slice.count ? Array(slice[cursor...]) : slice
+            if work.isEmpty {
+                msg = "地址已扫完，已重置游标"
+                UserDefaults.standard.set(0, forKey: cursorKey)
+                busy = false
+                return
+            }
             let summary = await engine.run(
-                token: vm.iboxToken,
+                tokens: lanes,
                 gid: gid,
-                ssos: slice,
-                gapMs: LocalLiveHoldGate.gapMs
+                ssos: work
             ) { p in
                 DispatchQueue.main.async {
                     prog = p
@@ -161,6 +182,12 @@ struct LocalLiveHoldPane: View {
                         msg = p.message
                     }
                 }
+            }
+            let nextCursor = (cursor + summary.done) % max(1, slice.count)
+            if summary.finishedAll || (cursor + summary.done) >= slice.count {
+                UserDefaults.standard.set(0, forKey: cursorKey)
+            } else {
+                UserDefaults.standard.set(nextCursor, forKey: cursorKey)
             }
             do {
                 try await vm.api.finalizeLocalLiveHold(
@@ -173,9 +200,9 @@ struct LocalLiveHoldPane: View {
                 msg = "结果已汇总，保存失败：\(error.localizedDescription)"
             }
             if summary.rateHit {
-                msg = "命中业务频控，已保存当前结果；冷却后可再开"
-            } else if summary.stopped {
-                msg = "已停止 · \(summary.done)/\(summary.total) · 开仓命中 \(summary.holds.count)"
+                msg = "出口配额触顶，进度已存；请被动冷却 ≥\(LocalLiveHoldGate.coolHintSec / 60) 分钟后再续扫"
+            } else if !summary.finishedAll {
+                msg = "本批结束 \(summary.done) 条（安全上限/停止）· 开仓 \(summary.holds.count) · 下次从断点续"
             } else {
                 msg = "完成 · \(summary.done)/\(summary.total) · 开仓命中 \(summary.holds.count)"
             }

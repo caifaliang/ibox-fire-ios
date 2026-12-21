@@ -33,11 +33,16 @@ enum PurchasePlaceClient {
         groupId: Int64,
         price: Double,
         payPassword: String,
+        buyCount: Int = 1,
+        autoPay: Bool = true,
         onLog: @escaping (String) -> Void = { _ in }
     ) async throws -> Placed {
         guard groupId > 0 else { throw err("GID 无效") }
         guard price > 0 else { throw err("价格无效") }
-        guard !payPassword.trimmingCharacters(in: .whitespaces).isEmpty else { throw err("缺少支付密码") }
+        let qty = max(1, buyCount)
+        if autoPay {
+            guard !payPassword.trimmingCharacters(in: .whitespaces).isEmpty else { throw err("缺少支付密码") }
+        }
 
         let ibox = client(token)
         // 硬约束：下单前本 GID 不得再有锁余额求购（C00115 主因）
@@ -50,7 +55,7 @@ enum PurchasePlaceClient {
 
         let body: [String: Any] = [
             "groupId": NSNumber(value: groupId),
-            "buyCount": NSNumber(value: 1),
+            "buyCount": NSNumber(value: qty),
             "price": NSNumber(value: price),
             "paymentPlatformCode": NSNumber(value: 30),
         ]
@@ -81,8 +86,16 @@ enum PurchasePlaceClient {
         // 建单后立刻解析数字 id（官方 cancel / 卖求购都要）
         parsed = await resolveNumericId(token: token, placed: parsed, onLog: onLog)
         onLog(
-            "求购单已创建 id=\(parsed.orderId) uuid=\(String(parsed.orderUuid.prefix(20))) rel=\(parsed.orderRelationId)"
+            "求购单已创建 id=\(parsed.orderId) uuid=\(String(parsed.orderUuid.prefix(20))) rel=\(parsed.orderRelationId) x\(qty)"
         )
+
+        if !autoPay || payPassword.trimmingCharacters(in: .whitespaces).isEmpty {
+            onLog("已跳过自动支付，请手动付款")
+            var unpaid = parsed
+            unpaid.paid = false
+            unpaid.message = "顶求购已创建（未支付）"
+            return unpaid
+        }
 
         let payKey = parsed.orderUuid.isEmpty ? "\(parsed.orderId)" : parsed.orderUuid
         try? await Task.sleep(nanoseconds: 400_000_000)

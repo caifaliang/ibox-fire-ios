@@ -75,6 +75,7 @@ final class OfficialH5Session: NSObject, ObservableObject {
             Self.swKillSource,
             H5ApiBridge.bootScriptSource,
             pack.toSyncInjectJs(),
+            SharedPrefsPack.forceKycWatchSource,
         ].joined(separator: ";\n")
         uc.addUserScript(WKUserScript(source: startJS, injectionTime: .atDocumentStart, forMainFrameOnly: false))
 
@@ -256,7 +257,7 @@ final class OfficialH5Session: NSObject, ObservableObject {
         verifyStarted = true
         status = "确认注入…"
         let pack = (objc_getAssociatedObject(wv, &Associated.packKey) as? PackBox)?.pack
-        let reinject = (pack?.toSyncInjectJs() ?? "null") + ";\n" + Self.swKillSource
+        let reinject = (pack?.toSyncInjectJs() ?? "null") + ";\n" + Self.swKillSource + ";\n" + SharedPrefsPack.forceKycWatchSource
         wv.evaluateJavaScript(reinject) { [weak self] result, _ in
             Task { @MainActor in
                 guard let self else { return }
@@ -398,17 +399,37 @@ final class OfficialH5Session: NSObject, ObservableObject {
     })()
     """
 
-    /// 诊断条：hash + pend/hung + 最近 API（点「藏品」后看 digital-collection/orders）。
+    /// 诊断条：hash + pend/hung + 最近 API（藏品在 iframe 时看 /order-service/orders）。
     private static let netProbeJS = """
     (function(){
       window.__iboxNet='pending';
+      window.__iboxIframeDiag = window.__iboxIframeDiag || '';
+      if (!window.__iboxDiagReportHooked) {
+        window.__iboxDiagReportHooked = true;
+        window.addEventListener('message', function(ev){
+          try{
+            var d = ev && ev.data;
+            if (!d || d.__iboxDiagReport !== 1) return;
+            window.__iboxIframeDiag = String(d.text||'');
+          }catch(e){}
+        });
+      }
       function paint(h5){
         var br = window.IboxFireNet ? 'bridge=ok' : 'bridge=miss';
         window.__iboxNetBase = 'net:h5='+h5+','+br;
         refresh();
       }
+      function pingFrames(){
+        try{
+          var fs = window.frames;
+          for (var i=0;i<fs.length;i++){
+            try{ fs[i].postMessage({__iboxDiagPing:1},'*'); }catch(e){}
+          }
+        }catch(e2){}
+      }
       function refresh(){
         try{
+          pingFrames();
           var base = window.__iboxNetBase || '';
           var hash = location.hash || '';
           var pend = (typeof window.__iboxDiagText === 'function')
@@ -420,9 +441,13 @@ final class OfficialH5Session: NSObject, ObservableObject {
             : 'pend=?';
           var logs = (window.__iboxApiLog||[]).slice(-4);
           window.__iboxNet = base + ' · ' + hash + ' · ' + pend + (logs.length ? ('\\n'+logs.join('\\n')) : '');
-          window.__iboxDiagFull = (typeof window.__iboxDiagText === 'function')
+          var main = (typeof window.__iboxDiagText === 'function')
             ? window.__iboxDiagText()
             : window.__iboxNet;
+          var iframe = window.__iboxIframeDiag || '';
+          window.__iboxDiagFull = iframe
+            ? (main + '\\n---iframe---\\n' + iframe)
+            : main;
         }catch(e){
           window.__iboxNet = (window.__iboxNetBase||'') + ' · diag-fail';
         }

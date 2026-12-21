@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.47",
-  "build": 58,
-  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire-1.0.47-b58.ipa?v=58",
+  "versionName": "1.0.48",
+  "build": "59",
+  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=59",
   "force": false,
-  "notes": "短信登录持久续期票；access 临近过期自动换新；H5 注入 refresh；软失败不清票"
+  "notes": "点对点仓页串行翻页间隔1s；科技页新增顶求购"
 }

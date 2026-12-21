@@ -246,8 +246,12 @@ struct ActivityMarketPane: View {
             }
         } catch {
             if !append {
-                err = error.localizedDescription
+                let m = error.localizedDescription
+                err = m
                 items = []
+                if JwtUtil.isAuthFail(code: 0, message: m) || m.contains(JwtUtil.authExpiredTip) {
+                    vm.onIboxAuthExpired(m.isEmpty ? JwtUtil.authExpiredTip : m)
+                }
             }
         }
     }

@@ -26,5 +26,7 @@ final class SharedPrefsPackTests: XCTestCase {
         XCTAssertTrue(uiEnc.contains("secondKycStatus") || uiEnc.contains("kycRecord"), uiEnc)
         XCTAssertTrue(pack.toBootHeadScript().contains("serviceWorker"))
         XCTAssertTrue(pack.toBootHeadScript().contains("flutter."))
+        XCTAssertTrue(pack.pcUserInfoJson.contains("\"userId\":1"), pack.pcUserInfoJson)
+        XCTAssertTrue(pack.toSyncInjectJs().contains("userInfo"), pack.toSyncInjectJs())
     }
 }

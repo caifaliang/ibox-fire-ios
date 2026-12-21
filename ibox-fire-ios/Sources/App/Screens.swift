@@ -968,6 +968,7 @@ struct ModePane: View {
                     case .precision: PrecisionPane()
                     case .batch: BatchPane()
                     case .sweep: SweepPane()
+                    case .place: PlacePane()
                     case .query, .query_purchase, .query_consignment: QueryPane()
                     case .holdings: HoldingsPane(scrollsSelf: false)
                     case .market_push: MarketPushPane()
@@ -1507,6 +1508,51 @@ struct SellPane: View {
                     TimeFields(h: $vm.sellFireH, m: $vm.sellFireM, s: $vm.sellFireS)
                 }
                 StopStartButton(running: runner.isRunning(.sell), startTitle: "开始卖求购（本地）", stopTitle: "停止卖求购", enabled: vm.isVip, onStart: { vm.startSell() }, onStop: { runner.stop(.sell) })
+            }
+        }
+    }
+}
+
+struct PlacePane: View {
+    @EnvironmentObject var vm: AppViewModel
+    @EnvironmentObject var runner: TaskRunner
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("本机直连 · 向市场挂求购单（advance-orders）").font(.caption).foregroundStyle(.secondary)
+            if !vm.iboxLoggedIn {
+                IboxLoginCard()
+            } else if vm.placeGid <= 0 {
+                CollSearchBox(
+                    query: Binding(get: { vm.collSearch }, set: { vm.searchColl($0) }),
+                    hits: vm.collHits,
+                    label: "搜索藏品",
+                    onPick: { vm.pickColl($0, target: "place") },
+                    onFetchRecent: { vm.fetchRecentCollections(reset: true) },
+                    onLoadMoreRecent: { vm.fetchRecentCollections(reset: false) },
+                    recentLoading: vm.collRecentLoading,
+                    recentHasMore: vm.collRecentHasMore,
+                    searchMode: vm.collSearchMode
+                )
+            } else {
+                PickedBar(title: vm.placeCname, subtitle: "GID \(vm.placeGid)", onClear: { vm.clearPlace() })
+                TextField("求购单价 ¥", text: $vm.placePrice).keyboardType(.decimalPad).fieldStyle()
+                TextField("数量", text: $vm.placeQty).keyboardType(.numberPad).fieldStyle()
+                Toggle("下单后自动支付", isOn: $vm.placeAutoPay)
+                if vm.placeAutoPay {
+                    SecureField("支付密码", text: $vm.placePayPwd).fieldStyle()
+                }
+                Text("向市场挂求购单 · 填单价与数量")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                Button {
+                    vm.startPlace()
+                } label: {
+                    Text(vm.placeRunning || runner.isRunning(.place) ? "提交中…" : "确认顶求购")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!vm.isVip || vm.placeRunning || runner.isRunning(.place))
             }
         }
     }

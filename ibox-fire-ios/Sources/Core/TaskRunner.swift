@@ -3,7 +3,7 @@ import UserNotifications
 import UIKit
 
 enum TaskKind: String {
-    case query, buy, sell, batch, announce, synth, presale, nbPresale, nbSnipe, tsSnipe, ibPresale, ibSnipe, ibSell, ibQuery, sweep
+    case query, buy, sell, batch, announce, synth, presale, nbPresale, nbSnipe, tsSnipe, ibPresale, ibSnipe, ibSell, ibQuery, sweep, place
     case nbSynth = "nb_synth"
     case segSnipe = "seg_snipe"
     case recommendLock = "recommend_lock"

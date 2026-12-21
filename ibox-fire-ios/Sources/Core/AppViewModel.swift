@@ -19,7 +19,7 @@ enum FeatureCat: String, CaseIterable, Identifiable {
 }
 
 enum TechMode: String, CaseIterable, Identifiable {
-    case seg_snipe, ring, recommend_lock, announce, synth, presale, buy, sell, precision, batch, sweep
+    case seg_snipe, ring, recommend_lock, announce, synth, presale, buy, sell, precision, batch, sweep, place
     case query_purchase, query_consignment, holdings, query
     case price_alert, market_push, announce_push, discover_push
     case nb_presale, nb_synth, nb_snipe
@@ -40,6 +40,7 @@ enum TechMode: String, CaseIterable, Identifiable {
         case .precision: return "精准射"
         case .batch: return "上下架"
         case .sweep: return "点对点"
+        case .place: return "顶求购"
         case .query_purchase: return "查求购"
         case .query_consignment: return "查挂单"
         case .holdings: return "个人持仓"
@@ -93,6 +94,7 @@ enum TechMode: String, CaseIterable, Identifiable {
         case .ib_sell: return .ibSell
         case .ib_query: return .ibQuery
         case .sweep: return .sweep
+        case .place: return .place
         case .seg_snipe: return .segSnipe
         case .ring: return .ring
         case .recommend_lock: return .recommendLock
@@ -260,6 +262,15 @@ final class AppViewModel: ObservableObject {
     @Published var sellFireH = 0
     @Published var sellFireM = 0
     @Published var sellFireS = 0
+
+    // 顶求购
+    @Published var placeGid: Int64 = 0
+    @Published var placeCname = ""
+    @Published var placePrice = ""
+    @Published var placeQty = "1"
+    @Published var placeAutoPay = true
+    @Published var placePayPwd = ""
+    @Published var placeRunning = false
 
     @Published var ringGid: Int64 = 0
     @Published var ringCname = ""
@@ -1846,6 +1857,7 @@ final class AppViewModel: ObservableObject {
         switch target {
         case "buy": buyGid = hit.id; buyCname = hit.name
         case "sell": sellGid = hit.id; sellCname = hit.name
+        case "place": placeGid = hit.id; placeCname = hit.name
         case "ring":
             ringGid = hit.id
             ringCname = hit.name
@@ -2658,6 +2670,70 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    func clearPlace() {
+        placeGid = 0
+        placeCname = ""
+        collSearch = ""
+        collHits = []
+    }
+
+    func startPlace() {
+        guard requireVip(), iboxLoggedIn else {
+            appendLog("请先登录 iBox", type: "error", mode: .place); return
+        }
+        guard placeGid > 0 else {
+            appendLog("请搜索选择藏品", type: "error", mode: .place); return
+        }
+        let price = Double(placePrice) ?? 0
+        let qty = Int(placeQty) ?? 0
+        guard price > 0 else { appendLog("请输入求购价", type: "error", mode: .place); return }
+        guard qty >= 1 else { appendLog("请输入数量", type: "error", mode: .place); return }
+        if placeAutoPay && placePayPwd.trimmingCharacters(in: .whitespaces).isEmpty {
+            appendLog("自动支付需填写支付密码", type: "error", mode: .place); return
+        }
+        guard guardNotRunning(.place, prepKey: "place") else { return }
+        placeRunning = true
+        appendLog(
+            "顶求购启动[本机] \(placeCname.isEmpty ? "\(placeGid)" : placeCname) ¥\(price) x\(qty)",
+            mode: .place
+        )
+        let token = iboxToken
+        let gid = placeGid
+        let auto = placeAutoPay
+        let pwd = placePayPwd
+        runner.start(kind: .place, stop: { }, keepAlive: false) { [weak self] in
+            defer {
+                Task { @MainActor in self?.placeRunning = false }
+            }
+            do {
+                let placed = try await PurchasePlaceClient.placeAndPay(
+                    token: token,
+                    groupId: gid,
+                    price: price,
+                    payPassword: pwd,
+                    buyCount: qty,
+                    autoPay: auto
+                ) { msg in
+                    Task { @MainActor in self?.appendLog(msg, mode: .place) }
+                }
+                await MainActor.run {
+                    self?.appendLog(placed.message.isEmpty ? "顶求购完成" : placed.message, type: "buy", mode: .place)
+                    if placed.orderId > 0 {
+                        self?.appendLog("订单 id=\(placed.orderId)", mode: .place)
+                    }
+                    if !placed.orderUuid.isEmpty {
+                        self?.appendLog("uuid=\(String(placed.orderUuid.prefix(24)))", mode: .place)
+                    }
+                }
+            } catch is CancellationError {
+            } catch {
+                await MainActor.run {
+                    self?.appendLog(error.localizedDescription, type: "error", mode: .place)
+                }
+            }
+        }
+    }
+
     func searchMarkerColl(_ q: String) {
         sweepMarkerSearch = q
         sweepMarkerSearchTask?.cancel()
@@ -2877,6 +2953,9 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    /// 对齐网站：点对点仓页自动勾选串行翻页间隔
+    private static let sweepWhPageGapMs: UInt64 = 1000
+
     private func autoSelectWhByPriceQty() async {
         let gen = sweepAutoSelectGen + 1
         sweepAutoSelectGen = gen
@@ -2887,7 +2966,7 @@ final class AppViewModel: ObservableObject {
             return
         }
         sweepAutoSelecting = true
-        sweepAutoSelectMsg = "自动勾选中…"
+        sweepAutoSelectMsg = "自动勾选中… 串行翻页（每页≤20，间隔 \(Self.sweepWhPageGapMs / 1000)s）"
         sweepSelected = []
         sweepWhPage = 1
         sweepWhItems = []
@@ -2900,6 +2979,12 @@ final class AppViewModel: ObservableObject {
             while candidates.count < n && gen == sweepAutoSelectGen {
                 let page = max(1, sweepWhPage)
                 if page > 1 && !sweepWhHasMore { break }
+                if page > 1 {
+                    sweepAutoSelectMsg =
+                        "自动勾选中… 第 \(page) 页前冷却 \(Self.sweepWhPageGapMs / 1000)s · 已候选 \(candidates.count)/\(n)"
+                    try? await Task.sleep(nanoseconds: Self.sweepWhPageGapMs * 1_000_000)
+                    if Task.isCancelled || gen != sweepAutoSelectGen { return }
+                }
                 sweepWhLoading = true
                 let r = try await SweepBrowse.warehouseItems(token: token, sellerSso: sso, groupId: gid, page: page)
                 if gen != sweepAutoSelectGen { return }

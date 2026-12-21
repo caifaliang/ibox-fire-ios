@@ -13,6 +13,8 @@ final class IboxClient: @unchecked Sendable {
     private let auth: String
     let deviceId: String
     let modeLabel: String
+    /// 本机持仓活扫：对齐 warehouse 探针（无 channel + app 3.0.13）
+    private let liveHoldHeaders: Bool
     private let http: ProxyURLSession
 
     init(
@@ -20,11 +22,13 @@ final class IboxClient: @unchecked Sendable {
         proxyLine: String? = nil,
         connectMs: Double = 6_000,
         readMs: Double = 8_000,
-        deviceIdMode: DeviceIdMode = .random
+        deviceIdMode: DeviceIdMode = .random,
+        liveHoldHeaders: Bool = false
     ) {
         let raw = JwtUtil.normalize(token)
         self.rawToken = raw
         self.auth = JwtUtil.bearer(raw)
+        self.liveHoldHeaders = liveHoldHeaders
         switch deviceIdMode {
         case .random:
             deviceId = UUID().uuidString.lowercased()
@@ -85,12 +89,19 @@ final class IboxClient: @unchecked Sendable {
         var h: [String: String] = [
             "Authorization": auth,
             "platform-type": "1",
-            "channel": "website",
             "device-id": deviceId,
             "msg-id": UUID().uuidString.lowercased() + "_android",
             "User-Agent": "Dart/3.11 (dart:io)",
             "accept": "application/json"
         ]
+        // 活扫 other 路径：勿带 channel，版本对齐 3.0.13（与后端探针一致）
+        if liveHoldHeaders {
+            h["app-version-number"] = "30013"
+            h["app-version"] = "3.0.13"
+            h["Content-Type"] = "application/json;charset=UTF-8"
+            return h
+        }
+        h["channel"] = "website"
         if Self.isSynthGo(path) {
             h["app-version-number"] = "30013"
             h["app-version"] = "3.0.13"

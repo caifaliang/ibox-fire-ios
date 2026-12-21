@@ -71,7 +71,7 @@ final class BuyEngine: @unchecked Sendable {
         var nextBatchAt = Date().timeIntervalSince1970 * 1000
         var batchCooldownAt: Double = 0
         var batchTimeouts = 0
-        var consec403 = 0, consecBiz401 = 0
+        var consec403 = 0
         let deadline = Date().timeIntervalSince1970 + cfg.durationS
 
         func total() -> Int { normalBought + batchBought }
@@ -87,11 +87,9 @@ final class BuyEngine: @unchecked Sendable {
         func handleFatal(code: Int64, msg: String) async -> Bool {
             if code == -2 || code == -1 { return false }
             if code == 401 {
-                if msg.contains("HTTP 401") { onLog(JwtUtil.authExpiredTip); return true }
-                consecBiz401 += 1
-                onLog("业务401 \(msg.prefix(50)) (#\(consecBiz401)/2)")
-                if consecBiz401 >= 2 { onLog("连续业务401，停止（换网络后再试）"); return true }
-                return false
+                // 约定：凡 401 一律 token 失效
+                onLog("Token失效(c=401 \(msg.prefix(40))) · \(JwtUtil.authExpiredTip)")
+                return true
             }
             if code == 403 {
                 consec403 += 1
@@ -102,7 +100,6 @@ final class BuyEngine: @unchecked Sendable {
                 return false
             }
             if consec403 > 0 && code != -2 && code != -1 && code != 401 { consec403 = 0 }
-            if consecBiz401 > 0 && code != 401 { consecBiz401 = 0 }
             return false
         }
 
@@ -171,14 +168,10 @@ final class BuyEngine: @unchecked Sendable {
 
             if await handleFatal(code: code, msg: msg) { return .stop }
 
-            if code == 401 && !msg.contains("HTTP 401") {
-                onLog("批购被拒 c=401 \(msg.prefix(50))")
-                if mode == "batch" {
-                    try? await Task.sleep(nanoseconds: batchIntervalMs * 1_000_000)
-                    return .skipNormal
-                }
-                nextBatchAt = Date().timeIntervalSince1970 * 1000 + Double(batch429CooldownMs)
-                return .ok
+            // handleFatal 已覆盖 401；此处兜底
+            if code == 401 {
+                onLog("Token失效(批购 c=401 \(msg.prefix(40))) · \(JwtUtil.authExpiredTip)")
+                return .stop
             }
 
             if code == 0 {

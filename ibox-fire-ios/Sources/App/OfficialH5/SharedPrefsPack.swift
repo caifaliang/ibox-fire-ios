@@ -5,12 +5,14 @@ struct SharedPrefsPack {
     let encodedEntries: [String: String]
     let cookieToken: String
     let cookieExpiredAt: String
+    /// personal-center 读 localStorage.userInfo 取 userId，再拉 hasConsignPassWord；缺了会误提示设寄售密码
+    let pcUserInfoJson: String
 
     static let h5Origin = "https://h5.ibox.art"
     static let h5Boot = "https://h5.ibox.art/"
     static let h5Launcher = "https://h5.ibox.art/#/launcher"
 
-    /// 插入 &lt;head&gt;：禁 SW + 写票
+    /// 插入 &lt;head&gt;：禁 SW + 写票 + KYC 守护
     func toBootHeadScript() -> String {
         let body = toSyncInjectJs()
         return """
@@ -24,8 +26,42 @@ struct SharedPrefsPack {
             }
           }catch(e){}
           try{ \(body); }catch(e){}
+          try{ \(Self.forceKycWatchSource); }catch(e){}
         })();
         </script>
+        """
+    }
+
+    /// 官方接口回写 user_info 会冲掉 kycRecord；定时把 first/second 写成 1。
+    static var forceKycWatchSource: String {
+        """
+        (function(){
+          if(window.__iboxKycWatch) return 'kyc-watch-on';
+          window.__iboxKycWatch=1;
+          function patch(){
+            try{
+              var key='flutter.user_info';
+              var raw=localStorage.getItem(key);
+              if(raw==null) return 'no-ui';
+              var once; try{ once=JSON.parse(raw); }catch(e){ return 'bad-raw'; }
+              var ui=(typeof once==='string')?(function(){try{return JSON.parse(once)}catch(e2){return null}})():once;
+              if(!ui||typeof ui!=='object') return 'bad-ui';
+              var kyc=ui.kycRecord;
+              if(typeof kyc==='string'){ try{kyc=JSON.parse(kyc)}catch(e3){kyc={}} }
+              if(!kyc||typeof kyc!=='object') kyc={};
+              kyc.firstKycStatus=1; kyc.secondKycStatus=1;
+              if(kyc.idCardName==null) kyc.idCardName='';
+              if(kyc.idCardNo==null) kyc.idCardNo='';
+              if(kyc.operationTime==null) kyc.operationTime='';
+              ui.kycRecord=kyc;
+              localStorage.setItem(key, JSON.stringify(JSON.stringify(ui)));
+              return 'ok';
+            }catch(e){ return 'err:'+(e&&e.message?e.message:e); }
+          }
+          patch();
+          setInterval(patch, 1500);
+          return 'kyc-watch';
+        })()
         """
     }
 
@@ -33,6 +69,7 @@ struct SharedPrefsPack {
         let mapLit = Self.jsStringLiteral(encodedEntries.jsonObjectString)
         let tokLit = Self.jsStringLiteral(cookieToken)
         let expLit = Self.jsStringLiteral(cookieExpiredAt)
+        let pcUiLit = Self.jsStringLiteral(pcUserInfoJson)
         return """
         (function(){
           try {
@@ -61,6 +98,11 @@ struct SharedPrefsPack {
               document.cookie = 'token=' + encodeURIComponent(tok) + base;
               if (exp) document.cookie = 'expiredAt=' + encodeURIComponent(exp) + base;
             } catch (ce) {}
+            // 寄售页：AppUtil.getUserInfoData → localStorage.userInfo.userId → GET users/{id}
+            try {
+              var pcUi = \(pcUiLit);
+              if (pcUi) localStorage.setItem('userInfo', pcUi);
+            } catch (pe) {}
             return 'ok:' + n;
           } catch (e) {
             return 'error:' + (e && e.message ? e.message : String(e));
@@ -114,7 +156,8 @@ struct SharedPrefsPack {
         return SharedPrefsPack(
             encodedEntries: map,
             cookieToken: accessToken,
-            cookieExpiredAt: expMs > 0 ? String(expMs) : ""
+            cookieExpiredAt: expMs > 0 ? String(expMs) : "",
+            pcUserInfoJson: infoStr
         )
     }
 

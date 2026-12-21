@@ -30,6 +30,7 @@ enum FeatureCatalog {
         .init(key: "sweep", label: "点对点", localReady: true, isNew: true),
         .init(key: "precision", label: "精准射", localReady: true, isNew: true),
         .init(key: "recommend_lock", label: "推荐锁定", localReady: true, isNew: true),
+        .init(key: "place", label: "顶求购", localReady: true, isNew: true),
     ]
 
     static let queryFeatures: [ShellTechTab] = [
