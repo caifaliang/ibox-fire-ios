@@ -276,7 +276,7 @@ final class AppViewModel: ObservableObject {
     @Published var ringCname = ""
     @Published var ringPrice = ""
     @Published var ringTargetBuys = "2"
-    /// 匹配求购单时从低价末页往上翻（仅 IPA 求购互刷）
+    /// 匹配求购单时从低价末页往上翻（仅指定站点账号可见）
     @Published var ringScanFromLow: Bool = UserDefaults.standard.bool(forKey: "ibox.ring.scan_from_low") {
         didSet { UserDefaults.standard.set(ringScanFromLow, forKey: "ibox.ring.scan_from_low") }
     }
@@ -2591,7 +2591,7 @@ final class AppViewModel: ObservableObject {
         ringBuyCounts = [:]
         let gid = ringGid
         let cname = ringCname
-        let scanLow = ringScanFromLow
+        let scanLow = LocalLiveHoldGate.canUse(siteUsername: siteUser?.username) && ringScanFromLow
         let cfgAccounts = Array(accounts.prefix(PurchaseRingSelect.maxAccounts))
         Task {
             var holds = ringHoldCounts
