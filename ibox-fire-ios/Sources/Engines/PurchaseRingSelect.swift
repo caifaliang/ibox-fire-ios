@@ -73,6 +73,18 @@ enum PurchaseRingSelect {
             || m.contains("过于频繁")
             || m.contains("请稍后再试")
             || m.contains("请求过密")
+            || m.contains("列表过密")
+    }
+
+    /// 汇付钱包连付拒单（余额够也会出）：冷却重试，不当永久账号异常。
+    static func isPayCoolDown(_ message: String?) -> Bool {
+        guard let m = message, !m.isEmpty else { return false }
+        return m.contains("A40220")
+            || m.contains("C00097")
+            || m.contains("C00096")
+            || m.contains("并发")
+            || m.contains("系统繁忙")
+            || (m.contains("支付失败") && m.contains("A40"))
     }
 
     static func issuePhone(message: String?, sellerPhone: String, buyerPhone: String) -> String {

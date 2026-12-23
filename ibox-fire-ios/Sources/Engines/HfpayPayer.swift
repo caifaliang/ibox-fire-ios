@@ -124,6 +124,10 @@ final class HfpayPayer: @unchecked Sendable {
                 if code == "C00115" || msg.contains("余额") || msg.contains("不足") {
                     return PayOutcome(ok: false, detail: lastErr)
                 }
+                // A40220 等连付拒单：立刻返回，由环刷拉长冷却，勿 0.4s 连打 3 次
+                if code == "A40220" || code.hasPrefix("A40") || code == "C00097" || code == "C00096" {
+                    return PayOutcome(ok: false, detail: lastErr)
+                }
             } catch {
                 lastErr = error.localizedDescription
             }

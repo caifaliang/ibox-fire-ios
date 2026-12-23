@@ -98,7 +98,8 @@ enum PurchasePlaceClient {
         }
 
         let payKey = parsed.orderUuid.isEmpty ? "\(parsed.orderId)" : parsed.orderUuid
-        try? await Task.sleep(nanoseconds: 400_000_000)
+        // 建单后稍等再拉收银台，连付时过早 balancepay 易 A40220
+        try? await Task.sleep(nanoseconds: 900_000_000)
         let payer = HfpayPayer(iboxToken: token)
         let outcome = await payer.pay(
             ibox: ibox,

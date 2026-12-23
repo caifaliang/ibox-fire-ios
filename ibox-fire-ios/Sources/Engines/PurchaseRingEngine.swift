@@ -148,6 +148,12 @@ final class PurchaseRingEngine: @unchecked Sendable {
                 let cool = max(cfg.stepGapMs * 2, 1500)
                 onLog("[全局] 本步过密，短歇 \(cool)ms 后继续")
                 await sleepMs(cool)
+            } else if PurchaseRingSelect.isPayCoolDown(failMsg) {
+                // A40220 等：汇付连付拒单，余额够也会出现；拉长冷却再顶
+                consecutiveFails = 0
+                let cool = max(cfg.stepGapMs * 8, 8000)
+                onLog("[全局] 汇付支付冷却码，歇 \(cool)ms 后继续（非余额不足）")
+                await sleepMs(cool)
             } else {
                 consecutiveFails += 1
                 if consecutiveFails >= PurchaseRingSelect.maxConsecutiveFails {
@@ -161,7 +167,8 @@ final class PurchaseRingEngine: @unchecked Sendable {
                 sellerCursor = si + 1
             }
             if stopFlag { break }
-            if ok { await sleepMs(cfg.stepGapMs) }
+            // 成交后给汇付结算一点空隙，降低连付 A40220
+            if ok { await sleepMs(max(cfg.stepGapMs, 2500)) }
         }
 
         await flushPendingCancel(byKey: byKey, reason: "停止时")

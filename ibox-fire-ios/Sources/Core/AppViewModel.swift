@@ -2619,7 +2619,7 @@ final class AppViewModel: ObservableObject {
                     collectionName: cname,
                     price: price,
                     targetBuys: n,
-                    stepGapMs: 800,
+                    stepGapMs: 2000,
                     scanFromLowPrice: scanLow
                 ),
                 onLog: { [weak self] m in

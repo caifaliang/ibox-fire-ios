@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.48",
-  "build": "59",
-  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=59",
+  "versionName": "1.0.51",
+  "build": "62",
+  "ipaUrl": "https://m.iboxai.top/downloads/ibox-fire.ipa?v=62",
   "force": false,
-  "notes": "点对点仓页串行翻页间隔1s；科技页新增顶求购"
+  "notes": "求购互刷：汇付 A40220 连付冷却，成交后加间隔"
 }
