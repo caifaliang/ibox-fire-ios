@@ -7,6 +7,8 @@ struct PurchaseRingConfig {
     let price: Double
     let targetBuys: Int
     let stepGapMs: Int64
+    /// 匹配求购单时从低价末页往上翻（默认仍高价首页往下）
+    let scanFromLowPrice: Bool
 }
 
 struct RingProgress {
@@ -67,6 +69,7 @@ final class PurchaseRingEngine: @unchecked Sendable {
 
         onLog(
             "[全局] 求购互刷启动 GID=\(cfg.groupId) \(cfg.collectionName) ¥\(cfg.price)×1 目标每号买\(cfg.targetBuys) · \(keys.count)号 · " +
+            (cfg.scanFromLowPrice ? "匹配低价往上 · " : "") +
             keys.map { byKey[$0]?.displayLabel() ?? $0 }.joined(separator: ",")
         )
         await probeAll(byKey: byKey, holdIds: &holdIds)
@@ -218,7 +221,8 @@ final class PurchaseRingEngine: @unchecked Sendable {
                 let found = try await PrecisionBrowse.findByUuid(
                     token: seller.token,
                     groupId: cfg.groupId,
-                    uuid: uuid
+                    uuid: uuid,
+                    fromLowPrice: cfg.scanFromLowPrice
                 ) { [weak self] p in self?.onLog("[\(slog)] \(p)") }
                 guard let order = found.0 else {
                     throw NSError(domain: "ring", code: 1, userInfo: [

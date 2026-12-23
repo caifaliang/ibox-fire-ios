@@ -61,11 +61,13 @@ enum PrecisionBrowse {
     }
 
     /// 按 orderUuid 翻页匹配（对齐 Android）：页间隔 450ms；遇过密退避重试。
+    /// - Parameter fromLowPrice: true 时在价格倒序列表上从末页（低价）往首页翻，便于匹配低价求购单。
     static func findByUuid(
         token: String,
         groupId: Int64,
         uuid: String,
         page1Cache: [PrecisionOrder] = [],
+        fromLowPrice: Bool = false,
         onProgress: ((String) -> Void)? = nil
     ) async throws -> (PrecisionOrder?, Int) {
         let wantRaw = uuid.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -74,30 +76,16 @@ enum PrecisionBrowse {
         var scanned = 0
         var totalHint = 0
         let pageGapMs: UInt64 = 450
-        var page = 1
-        while true {
-            if page > 1 {
-                try? await Task.sleep(nanoseconds: pageGapMs * 1_000_000)
-            }
-            if page == 1, !page1Cache.isEmpty {
-                onProgress?(totalHint > 0
-                    ? "搜索中... 第1页（已扫\(scanned)/\(totalHint)）"
-                    : "搜索中... 第1页（已扫\(scanned)）")
-                if let hit = page1Cache.first(where: {
-                    normUuid($0.orderUuid) == want
-                        || "\($0.id)" == wantRaw
-                        || normUuid("\($0.id)") == want
-                }) {
-                    return (hit, 1)
-                }
-                scanned += page1Cache.count
-                if page1Cache.count < 20 { return (nil, 1) }
-                page = 2
-                continue
-            }
-            onProgress?(totalHint > 0
-                ? "搜索中... 第\(page)页（已扫\(scanned)/\(totalHint)）"
-                : "搜索中... 第\(page)页（已扫\(scanned)）")
+
+        func match(_ orders: [PrecisionOrder]) -> PrecisionOrder? {
+            orders.first(where: {
+                normUuid($0.orderUuid) == want
+                    || "\($0.id)" == wantRaw
+                    || normUuid("\($0.id)") == want
+            })
+        }
+
+        func fetchPage(_ page: Int) async throws -> [PrecisionOrder] {
             var orders: [PrecisionOrder] = []
             var ok = false
             for attempt in 0..<4 {
@@ -123,15 +111,63 @@ enum PrecisionBrowse {
                     NSLocalizedDescriptionKey: "列表过密多次仍失败（已扫\(scanned)条）",
                 ])
             }
+            return orders
+        }
+
+        // 低价优先：价格倒序列表从末页往上翻（末页价更低）
+        if fromLowPrice {
+            onProgress?("搜索中... 取总页（低价往上）…")
+            let probe = try await fetchPage(1)
+            let lastPage = max(1, (max(totalHint, probe.count) + 19) / 20)
+            var page = lastPage
+            while page >= 1 {
+                if page < lastPage {
+                    try? await Task.sleep(nanoseconds: pageGapMs * 1_000_000)
+                }
+                onProgress?(totalHint > 0
+                    ? "搜索中... 第\(page)/\(lastPage)页·低价往上（已扫\(scanned)/\(totalHint)）"
+                    : "搜索中... 第\(page)页·低价往上（已扫\(scanned)）")
+                let orders: [PrecisionOrder]
+                if page == 1 {
+                    // 首页已在取总页时拉过；末页=1 或回扫到首页时复用，少一次请求
+                    orders = probe
+                } else {
+                    orders = try await fetchPage(page)
+                }
+                if orders.isEmpty {
+                    page -= 1
+                    continue
+                }
+                scanned += orders.count
+                if let hit = match(orders) { return (hit, page) }
+                if totalHint > 0, scanned >= totalHint { break }
+                page -= 1
+            }
+            return (nil, lastPage)
+        }
+
+        var page = 1
+        while true {
+            if page > 1 {
+                try? await Task.sleep(nanoseconds: pageGapMs * 1_000_000)
+            }
+            if page == 1, !page1Cache.isEmpty {
+                onProgress?(totalHint > 0
+                    ? "搜索中... 第1页（已扫\(scanned)/\(totalHint)）"
+                    : "搜索中... 第1页（已扫\(scanned)）")
+                if let hit = match(page1Cache) { return (hit, 1) }
+                scanned += page1Cache.count
+                if page1Cache.count < 20 { return (nil, 1) }
+                page = 2
+                continue
+            }
+            onProgress?(totalHint > 0
+                ? "搜索中... 第\(page)页（已扫\(scanned)/\(totalHint)）"
+                : "搜索中... 第\(page)页（已扫\(scanned)）")
+            let orders = try await fetchPage(page)
             if orders.isEmpty { break }
             scanned += orders.count
-            if let hit = orders.first(where: {
-                normUuid($0.orderUuid) == want
-                    || "\($0.id)" == wantRaw
-                    || normUuid("\($0.id)") == want
-            }) {
-                return (hit, page)
-            }
+            if let hit = match(orders) { return (hit, page) }
             if totalHint > 0, scanned >= totalHint { break }
             if orders.count < 20 { break }
             page += 1

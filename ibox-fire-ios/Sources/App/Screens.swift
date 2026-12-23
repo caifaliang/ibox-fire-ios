@@ -1353,6 +1353,13 @@ struct RingPane: View {
                     .fieldStyle()
                     .disabled(runner.isRunning(.ring))
                 Text("数量 ×1（固定）").font(.caption).foregroundStyle(Palette.textMuted)
+                Toggle("匹配求购：从低价往上翻页", isOn: $vm.ringScanFromLow)
+                    .disabled(runner.isRunning(.ring))
+                if vm.ringScanFromLow {
+                    Text("勾选后卖家匹配单从列表末页（低价）往首页翻，适合挂低价求购")
+                        .font(.caption2)
+                        .foregroundStyle(Palette.textMuted)
+                }
 
                 Text("账号就绪").font(.subheadline.weight(.semibold))
                 if pool.isEmpty {
@@ -1440,8 +1447,9 @@ struct RingPane: View {
                         ringGuideStep("2. 选藏品与参数", "搜索并选中藏品 → 填固定求购价 → 填每号买入次数 N。数量固定 ×1。")
                         ringGuideStep("3. 先检测持仓", "点「一键检测持仓」。至少要有一个号手里有货，才能开刷。")
                         ringGuideStep("4. 开始互刷", "有货号顶求购(价×1) → 买家自动付 → 持仓卖给这笔求购。")
-                        ringGuideStep("5. 异常会立刻停", "支付/寄售密码错或交易原生报错时，会标红该号并马上停任务。")
-                        ringGuideStep("6. 看过程", "下方日志可看过程；改完密码点「已修复」后再重跑。")
+                        ringGuideStep("5. 低价匹配（可选）", "勾选「从低价往上翻页」后，卖家从求购列表末页往上找单，适合挂低于盘口高价的求购。")
+                        ringGuideStep("6. 异常会立刻停", "支付/寄售密码错或交易原生报错时，会标红该号并马上停任务。")
+                        ringGuideStep("7. 看过程", "下方日志可看过程；改完密码点「已修复」后再重跑。")
                     }
                     .padding()
                 }
