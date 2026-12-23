@@ -11,8 +11,8 @@ android {
         applicationId = "com.ibox.fire"
         minSdk = 26
         targetSdk = 34
-        versionCode = 137
-        versionName = "0.3.35"
+        versionCode = 138
+        versionName = "0.3.36"
     }
 
     // Some OEM file managers fail on v2-only APKs; enable v1+v2

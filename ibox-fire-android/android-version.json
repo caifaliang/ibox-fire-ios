@@ -1,7 +1,7 @@
 {
-  "versionCode": 137,
-  "versionName": "0.3.35",
-  "apkUrl": "https://m.iboxai.top/downloads/ibox-fire-0.3.35.apk?v=137",
+  "versionCode": 138,
+  "versionName": "0.3.36",
+  "apkUrl": "https://m.iboxai.top/downloads/ibox-fire-0.3.36.apk?v=138",
   "force": false,
-  "notes": "求购互刷：汇付 A40220 连付冷却，成交后加间隔"
+  "notes": "翻求购页间隔 1s"
 }

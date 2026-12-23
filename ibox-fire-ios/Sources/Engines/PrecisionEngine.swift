@@ -60,7 +60,7 @@ enum PrecisionBrowse {
         return (items, total, p)
     }
 
-    /// 按 orderUuid 翻页匹配（对齐 Android）：页间隔 450ms；遇过密退避重试。
+    /// 按 orderUuid 翻页匹配（对齐 Android）：页间隔 1s；遇过密退避重试。
     /// - Parameter fromLowPrice: true 时在价格倒序列表上从末页（低价）往首页翻，便于匹配低价求购单。
     static func findByUuid(
         token: String,
@@ -75,7 +75,7 @@ enum PrecisionBrowse {
         let want = normUuid(wantRaw)
         var scanned = 0
         var totalHint = 0
-        let pageGapMs: UInt64 = 450
+        let pageGapMs: UInt64 = 1000
 
         func match(_ orders: [PrecisionOrder]) -> PrecisionOrder? {
             orders.first(where: {
